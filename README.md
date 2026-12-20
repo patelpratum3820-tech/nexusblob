@@ -52,47 +52,52 @@ Instead of blindly forwarding action commands to an unconstrained chat model or 
 ## System Architecture
 
 <div align="center">
-  <img src="./assets/nexus_architecture.jpg" alt="NexusBlob Core System Architecture" width="100%" />
+  <img src="./assets/nexus_architecture.svg" alt="NexusBlob Core System Architecture" width="100%" />
 </div>
 
 ```mermaid
 flowchart TB
-    subgraph UI ["Desktop & UI Layer (Electron + React 19)"]
-        Workspace["NEXUS Workspace<br/>(Chat, Plan Cards, Projects, Research, Actions, Memory)"]
-        Island["Mini Dynamic Island<br/>(Grok Blob Overlay, Quick Commands, Alt+Space)"]
+    subgraph UI ["Desktop & UI Layer (Electron + React 19 · Light & Dark Spatial Glass)"]
+        Workspace["NexusBlob Workspace<br/>(Today, Chat & Revisions, Projects, Tabbed Settings)"]
+        Blob["MINI BLOB Companion (Ctrl+Shift+M)<br/>(Quick Command, Quick See Screen, Theme Sync)"]
+        Voice["Voice Studio (Alt+Shift+V)<br/>(Push-to-Talk STT, Transcript, Ask AI & Speak)"]
     end
 
     subgraph IPC ["Electron Main Shell & Security Boundary"]
-        MainProc["Electron Main (main.ts)<br/>Strict Mutual Visibility & Clean Quit"]
-        ProcMgr["ProcessManager<br/>Owned Backend PID Registry"]
+        MainProc["Electron Main (main.ts)<br/>isTrustedRendererFrame · RAM CaptureStaging"]
+        ProcMgr["ProcessManager (Owned PIDs)<br/>FastAPI + On-Demand Managed Ollama"]
         Auth["X-NEXUS-Token + HostValidationMiddleware<br/>(127.0.0.1:8765)"]
     end
 
     subgraph Backend ["FastAPI Core Services (:8765)"]
-        ActionRouter["Level 2 Action Router<br/>Typo + Hinglish + Stage B JSON Validator"]
-        ResMgr["ResourceManager<br/>Win32 Telemetry (<=80% CPU, >=2GB Free RAM)"]
-        DB["SQLite WAL Storage (v7)<br/>FTS5 History, Memory Scrubber, Notes, action_logs"]
-        Coordinator["AIProviderFactory + Generation Coordinator"]
+        ActionRouter["Level 2 Action Router<br/>Allowlisted Apps/URLs, Plan Cards & 24h Undo"]
+        ResMgr["ResourceManager Guard<br/>Win32 Telemetry (<=80% CPU, >=2GB Free RAM)"]
+        DB["SQLite WAL Storage (v10)<br/>FTS5 History, Revisions, Scrubbed Memory, action_logs"]
+        Coordinator["AIProviderFactory + SharedGenerationCoordinator<br/>Auto/Manual Routing & Streaming Vision"]
     end
 
-    subgraph Runtime ["Local Execution & Inference"]
-        Ollama["Ollama Daemon (:11434)<br/>Gemma 3:1B / Qwen 2.5 Coder 1.5B / Phi-4-mini"]
-        Embedded["Embedded llama-server<br/>Standalone GGUF Fallback"]
+    subgraph Runtime ["Local Execution & Inference ($0 · Offline-Capable)"]
+        Ollama["Ollama Daemon (:11434 · Managed)<br/>gemma3 · qwen2.5 · qwen2.5-coder · moondream"]
+        Embedded["Embedded llama-server<br/>Standalone GGUF Text Fallback"]
+        VoiceEng["Local Voice Engine<br/>faster-whisper STT · SAPI5 TTS"]
         OSExec["Safe OS Execution<br/>shell=False Popen, Allowlisted Apps/Folders & HTTPS"]
     end
 
     Workspace -->|HTTPS / SSE + X-NEXUS-Token| Auth
-    Island -->|HTTPS / SSE + X-NEXUS-Token| Auth
+    Blob -->|Trusted IPC (Token in Main)| Auth
+    Voice -->|HTTPS + X-NEXUS-Token| Auth
     MainProc --> ProcMgr
-    ProcMgr -->|Spawns & tracks owned PID| Auth
+    ProcMgr -->|Spawns & tracks owned PIDs| Auth
+    ProcMgr -->|Starts on-demand for Vision| Ollama
     Auth --> ActionRouter
     Auth --> ResMgr
     Auth --> Coordinator
-    ActionRouter -->|Local Apps/Folders & Browser URLs| OSExec
-    ActionRouter -->|Audit Trail| DB
+    ActionRouter -->|Allowlisted Apps & URLs| OSExec
+    ActionRouter -->|Audit & Undo Trail| DB
     Coordinator --> DB
     Coordinator --> Ollama
     Coordinator --> Embedded
+    Voice -->|Offline Audio| VoiceEng
 ```
 
 Detailed architectural blueprints, lifecycle state machines, and IPC contracts are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
