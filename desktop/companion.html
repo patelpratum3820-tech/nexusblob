@@ -9,6 +9,100 @@
     />
     <title>NexusBlob MINI BLOB</title>
     <style>
+      :root {
+        --text-main: #141518;
+        --text-sub: #0071a4;
+        --text-muted: #515866;
+        --text-accent: #005b85;
+        --orb-border: rgba(0, 113, 164, 0.34);
+        --orb-border-hover: rgba(0, 113, 164, 0.62);
+        --orb-bg:
+          radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.96), transparent 52%),
+          radial-gradient(circle at 50% 42%, rgba(244, 247, 251, 0.96) 0%, rgba(223, 229, 238, 0.97) 72%, rgba(203, 213, 226, 0.98) 100%);
+        --orb-shadow:
+          inset 0 1px 2px rgba(255, 255, 255, 0.92),
+          inset 0 -8px 16px rgba(56, 189, 248, 0.16),
+          0 6px 18px rgba(15, 23, 42, 0.18);
+        --eye-bg: linear-gradient(180deg, #0071a4 0%, #0f172a 100%);
+        --eye-glow: 0 0 8px rgba(56, 189, 248, 0.42);
+        --ring-color: #0071a4;
+        --card-border: rgba(15, 23, 42, 0.14);
+        --card-bg:
+          radial-gradient(circle at 18% 0%, rgba(56, 189, 248, 0.12), transparent 58%),
+          rgba(245, 247, 251, 0.96);
+        --card-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.92),
+          0 14px 34px rgba(15, 23, 42, 0.22);
+        --divider: rgba(15, 23, 42, 0.08);
+        --surface: rgba(255, 255, 255, 0.72);
+        --surface-hover: rgba(0, 113, 164, 0.12);
+        --surface-border: rgba(15, 23, 42, 0.12);
+        --surface-border-hover: rgba(0, 113, 164, 0.36);
+        --primary-bg: rgba(0, 113, 164, 0.12);
+        --primary-border: rgba(0, 113, 164, 0.34);
+        --primary-text: #004e73;
+        --input-bg: rgba(255, 255, 255, 0.94);
+        --frame-bg: rgba(226, 232, 240, 0.85);
+        --meta-bg: rgba(255, 255, 255, 0.78);
+        --danger-hover-bg: rgba(225, 29, 72, 0.12);
+        --danger-hover-border: rgba(225, 29, 72, 0.38);
+        --danger-hover-text: #be123c;
+        --ok-bg: rgba(16, 185, 129, 0.12);
+        --ok-border: rgba(5, 150, 105, 0.38);
+        --ok-text: #047857;
+        --stale-bg: rgba(245, 158, 11, 0.14);
+        --stale-border: rgba(217, 119, 6, 0.42);
+        --stale-text: #92400e;
+        --scrollbar: rgba(0, 113, 164, 0.28);
+      }
+
+      html.dark {
+        --text-main: #f5f5f7;
+        --text-sub: #7dd3fc;
+        --text-muted: #9ca3af;
+        --text-accent: #bae6fd;
+        --orb-border: rgba(56, 189, 248, 0.42);
+        --orb-border-hover: rgba(125, 211, 252, 0.78);
+        --orb-bg:
+          radial-gradient(circle at 28% 22%, rgba(56, 189, 248, 0.26), transparent 52%),
+          radial-gradient(circle at 50% 42%, rgba(28, 32, 42, 0.95) 0%, rgba(16, 18, 25, 0.97) 72%, rgba(10, 12, 16, 0.99) 100%);
+        --orb-shadow:
+          inset 0 1px 1px rgba(255, 255, 255, 0.22),
+          inset 0 -8px 16px rgba(56, 189, 248, 0.18),
+          0 8px 20px rgba(0, 0, 0, 0.65);
+        --eye-bg: linear-gradient(180deg, #ffffff 0%, #7dd3fc 100%);
+        --eye-glow: 0 0 10px rgba(56, 189, 248, 0.62);
+        --ring-color: #38bdf8;
+        --card-border: rgba(255, 255, 255, 0.16);
+        --card-bg:
+          radial-gradient(circle at 18% 0%, rgba(56, 189, 248, 0.14), transparent 58%),
+          rgba(20, 22, 29, 0.96);
+        --card-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.14),
+          0 16px 36px rgba(0, 0, 0, 0.72);
+        --divider: rgba(255, 255, 255, 0.1);
+        --surface: rgba(255, 255, 255, 0.06);
+        --surface-hover: rgba(56, 189, 248, 0.16);
+        --surface-border: rgba(255, 255, 255, 0.12);
+        --surface-border-hover: rgba(56, 189, 248, 0.45);
+        --primary-bg: rgba(56, 189, 248, 0.18);
+        --primary-border: rgba(56, 189, 248, 0.42);
+        --primary-text: #f0f9ff;
+        --input-bg: rgba(12, 14, 18, 0.92);
+        --frame-bg: rgba(8, 10, 14, 0.9);
+        --meta-bg: rgba(255, 255, 255, 0.05);
+        --danger-hover-bg: rgba(244, 63, 94, 0.18);
+        --danger-hover-border: rgba(244, 63, 94, 0.42);
+        --danger-hover-text: #fecdd3;
+        --ok-bg: rgba(16, 185, 129, 0.16);
+        --ok-border: rgba(52, 211, 153, 0.4);
+        --ok-text: #a7f3d0;
+        --stale-bg: rgba(245, 158, 11, 0.16);
+        --stale-border: rgba(251, 191, 36, 0.45);
+        --stale-text: #fde68a;
+        --scrollbar: rgba(56, 189, 248, 0.34);
+      }
+
       * {
         box-sizing: border-box;
         margin: 0;
@@ -21,7 +115,7 @@
         background: transparent;
         overflow: hidden;
         font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        color: #f5f3ff;
+        color: var(--text-main);
         user-select: none;
         -webkit-font-smoothing: antialiased;
       }
@@ -38,20 +132,15 @@
         justify-content: stretch;
       }
 
-      /* Compact Floating Dark-Glass Orb (84x84 window -> 76x76 visible sphere) */
+      /* Compact Floating Spatial Glass Orb (84x84 window -> 76x76 visible sphere) */
       .orb-btn {
         position: relative;
         width: 76px;
         height: 76px;
         border-radius: 999px;
-        border: 1.5px solid rgba(196, 181, 253, 0.36);
-        background:
-          radial-gradient(circle at 30% 24%, rgba(167, 139, 250, 0.24), transparent 52%),
-          radial-gradient(circle at 50% 42%, rgba(30, 27, 48, 0.94) 0%, rgba(13, 12, 24, 0.96) 72%, rgba(8, 8, 15, 0.98) 100%);
-        box-shadow:
-          inset 0 1px 1px rgba(245, 243, 255, 0.22),
-          inset 0 -8px 16px rgba(139, 92, 246, 0.16),
-          0 6px 18px rgba(8, 7, 16, 0.62);
+        border: 1.5px solid var(--orb-border);
+        background: var(--orb-bg);
+        box-shadow: var(--orb-shadow);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -65,7 +154,7 @@
       }
       .orb-btn:hover {
         transform: scale(1.04);
-        border-color: rgba(196, 181, 253, 0.62);
+        border-color: var(--orb-border-hover);
       }
       .orb-btn:active,
       .orb-btn.dragging {
@@ -73,14 +162,14 @@
         transform: scale(0.97);
       }
       .orb-btn.listening {
-        border-color: rgba(167, 139, 250, 0.88);
+        border-color: var(--ring-color);
         animation: orb-active-pulse 520ms ease-in-out infinite alternate;
       }
       .orb-btn.thinking {
-        border-color: rgba(196, 181, 253, 0.92);
+        border-color: var(--ring-color);
       }
       .orb-btn.speaking {
-        border-color: rgba(167, 243, 208, 0.85);
+        border-color: rgba(16, 185, 129, 0.85);
         animation: orb-active-pulse 460ms ease-in-out infinite alternate;
       }
       .orb-btn.error {
@@ -94,7 +183,7 @@
         inset: -2px;
         border-radius: 999px;
         border: 1.5px solid transparent;
-        border-top-color: rgba(196, 181, 253, 0.85);
+        border-top-color: var(--ring-color);
         opacity: 0;
         pointer-events: none;
         transition: opacity 200ms ease-out;
@@ -116,8 +205,8 @@
         width: 8px;
         height: 13px;
         border-radius: 999px;
-        background: linear-gradient(180deg, #ffffff 0%, #ddd6fe 100%);
-        box-shadow: 0 0 8px rgba(196, 181, 253, 0.5);
+        background: var(--eye-bg);
+        box-shadow: var(--eye-glow);
         transform-origin: center;
         transition: transform 120ms ease-out, opacity 120ms ease-out;
       }
@@ -138,22 +227,18 @@
         transform: scaleY(0.62);
       }
 
-      /* Expanded Compact Dark-Glass Menu / Capture Card */
+      /* Expanded Compact Spatial Glass Menu / Capture Card */
       .menu-card {
         display: none;
         width: 100%;
         height: 100%;
         border-radius: 22px;
-        border: 1px solid rgba(196, 181, 253, 0.28);
-        background:
-          radial-gradient(circle at 18% 0%, rgba(167, 139, 250, 0.14), transparent 55%),
-          rgba(14, 13, 24, 0.95);
-        box-shadow:
-          inset 0 1px 0 rgba(245, 243, 255, 0.16),
-          0 14px 34px rgba(5, 4, 12, 0.68);
+        border: 1px solid var(--card-border);
+        background: var(--card-bg);
+        box-shadow: var(--card-shadow);
         padding: 10px;
         flex-direction: column;
-        justify-content: space-between;
+        justify-content: flex-start;
         gap: 8px;
         animation: menu-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
       }
@@ -170,7 +255,7 @@
         gap: 8px;
         cursor: grab;
         padding-bottom: 6px;
-        border-bottom: 1px solid rgba(196, 181, 253, 0.14);
+        border-bottom: 1px solid var(--divider);
         flex-shrink: 0;
       }
       .menu-header:active {
@@ -189,16 +274,16 @@
       .title {
         font-size: 11.5px;
         font-weight: 600;
-        color: #f5f3ff;
-        letter-spacing: 0.02em;
+        color: var(--text-main);
+        letter-spacing: 0.01em;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .sub {
         font-size: 10px;
-        color: #c4b5fd;
-        opacity: 0.85;
+        color: var(--text-sub);
+        opacity: 0.92;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -207,9 +292,9 @@
         width: 24px;
         height: 24px;
         border-radius: 999px;
-        border: 1px solid rgba(196, 181, 253, 0.2);
-        background: rgba(255, 255, 255, 0.06);
-        color: #e9d5ff;
+        border: 1px solid var(--surface-border);
+        background: var(--surface);
+        color: var(--text-main);
         font-size: 13px;
         line-height: 1;
         display: flex;
@@ -219,7 +304,7 @@
         transition: background 150ms ease, transform 150ms ease;
       }
       .collapse-btn:hover {
-        background: rgba(167, 139, 250, 0.2);
+        background: var(--surface-hover);
         transform: scale(1.06);
       }
 
@@ -247,9 +332,9 @@
       }
       .menu-item {
         width: 100%;
-        border: 1px solid rgba(196, 181, 253, 0.14);
-        background: rgba(255, 255, 255, 0.045);
-        color: #f5f3ff;
+        border: 1px solid var(--surface-border);
+        background: var(--surface);
+        color: var(--text-main);
         border-radius: 12px;
         padding: 7px 10px;
         font-size: 11px;
@@ -266,19 +351,20 @@
           transform 150ms ease;
       }
       .menu-item:hover:not(:disabled) {
-        background: rgba(167, 139, 250, 0.16);
-        border-color: rgba(196, 181, 253, 0.42);
+        background: var(--surface-hover);
+        border-color: var(--surface-border-hover);
         transform: translateY(-1px);
       }
       .menu-item.primary {
-        background: rgba(167, 139, 250, 0.18);
-        border-color: rgba(196, 181, 253, 0.38);
+        background: var(--primary-bg);
+        border-color: var(--primary-border);
+        color: var(--primary-text);
         font-weight: 600;
       }
       .menu-item.danger:hover:not(:disabled) {
-        background: rgba(244, 63, 94, 0.16);
-        border-color: rgba(244, 63, 94, 0.38);
-        color: #fecdd3;
+        background: var(--danger-hover-bg);
+        border-color: var(--danger-hover-border);
+        color: var(--danger-hover-text);
       }
       .menu-item:disabled {
         opacity: 0.55;
@@ -287,8 +373,8 @@
       .menu-tag {
         font-size: 9.5px;
         font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-        color: #c4b5fd;
-        opacity: 0.85;
+        color: var(--text-sub);
+        opacity: 0.9;
         flex-shrink: 0;
       }
 
@@ -304,19 +390,19 @@
         font-weight: 600;
         letter-spacing: 0.04em;
         text-transform: uppercase;
-        color: #c4b5fd;
+        color: var(--text-sub);
       }
       .back-btn {
-        border: 1px solid rgba(196, 181, 253, 0.22);
-        background: rgba(255, 255, 255, 0.05);
-        color: #e9d5ff;
+        border: 1px solid var(--surface-border);
+        background: var(--surface);
+        color: var(--text-main);
         border-radius: 999px;
         padding: 3px 9px;
         font-size: 10px;
         cursor: pointer;
       }
       .back-btn:hover {
-        background: rgba(167, 139, 250, 0.18);
+        background: var(--surface-hover);
       }
       .source-scroll {
         flex: 1;
@@ -331,14 +417,14 @@
         width: 4px;
       }
       .source-scroll::-webkit-scrollbar-thumb {
-        background: rgba(196, 181, 253, 0.3);
+        background: var(--scrollbar);
         border-radius: 999px;
       }
       .source-item {
         width: 100%;
-        border: 1px solid rgba(196, 181, 253, 0.16);
-        background: rgba(255, 255, 255, 0.04);
-        color: #f5f3ff;
+        border: 1px solid var(--surface-border);
+        background: var(--surface);
+        color: var(--text-main);
         border-radius: 10px;
         padding: 6px 8px;
         font-size: 10.5px;
@@ -349,39 +435,63 @@
         cursor: pointer;
       }
       .source-item:hover {
-        background: rgba(167, 139, 250, 0.18);
-        border-color: rgba(196, 181, 253, 0.42);
+        background: var(--surface-hover);
+        border-color: var(--surface-border-hover);
       }
 
       .preview-frame {
         position: relative;
         width: 100%;
-        height: 152px;
+        height: 156px;
+        flex-shrink: 0;
         border-radius: 12px;
-        border: 1px solid rgba(196, 181, 253, 0.24);
-        background: rgba(6, 5, 14, 0.85);
+        border: 1px solid var(--surface-border);
+        background: var(--frame-bg);
         overflow: hidden;
         display: flex;
         align-items: center;
         justify-content: center;
       }
       .preview-frame img {
-        max-width: 100%;
-        max-height: 100%;
+        width: 100%;
+        height: 100%;
         object-fit: contain;
         display: block;
+      }
+      .options-panel {
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        flex-shrink: 0;
+        padding: 8px;
+        border-radius: 10px;
+        border: 1px solid var(--surface-border);
+        background: var(--meta-bg);
+      }
+      .options-panel.open {
+        display: flex;
+      }
+      .meta-line {
+        font-size: 10px;
+        line-height: 1.3;
+        color: var(--text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex-shrink: 0;
       }
       .meta-box {
         font-size: 10px;
         line-height: 1.35;
-        color: #ddd6fe;
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid rgba(196, 181, 253, 0.14);
+        color: var(--text-main);
+        background: var(--meta-bg);
+        border: 1px solid var(--surface-border);
         border-radius: 10px;
         padding: 6px 8px;
+        flex-shrink: 0;
       }
       .meta-note {
-        color: #a5b4fc;
+        color: var(--text-muted);
         font-size: 9.5px;
         margin-top: 2px;
       }
@@ -390,9 +500,9 @@
         margin-top: 4px;
         padding: 3px 6px;
         border-radius: 7px;
-        border: 1px solid rgba(251, 191, 36, 0.45);
-        background: rgba(245, 158, 11, 0.14);
-        color: #fde68a;
+        border: 1px solid var(--stale-border);
+        background: var(--stale-bg);
+        color: var(--stale-text);
         font-size: 9.5px;
       }
       .stale-pill.visible {
@@ -407,18 +517,19 @@
       }
       .retention-label {
         font-size: 9.5px;
-        color: #c4b5fd;
+        color: var(--text-sub);
         white-space: nowrap;
       }
       .actions-bar {
         display: grid;
         grid-template-columns: 1.2fr 1fr 1fr;
         gap: 6px;
+        flex-shrink: 0;
       }
       .act-btn {
-        border: 1px solid rgba(196, 181, 253, 0.24);
-        background: rgba(255, 255, 255, 0.06);
-        color: #f5f3ff;
+        border: 1px solid var(--surface-border);
+        background: var(--surface);
+        color: var(--text-main);
         border-radius: 10px;
         padding: 7px 6px;
         font-size: 10.5px;
@@ -427,36 +538,38 @@
         text-align: center;
       }
       .act-btn.confirm {
-        background: rgba(167, 139, 250, 0.26);
-        border-color: rgba(196, 181, 253, 0.55);
+        background: var(--primary-bg);
+        border-color: var(--primary-border);
+        color: var(--primary-text);
       }
       .act-btn.confirmed {
-        background: rgba(16, 185, 129, 0.22);
-        border-color: rgba(52, 211, 153, 0.55);
-        color: #a7f3d0;
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
       }
       .act-btn.danger:hover {
-        background: rgba(244, 63, 94, 0.2);
-        border-color: rgba(244, 63, 94, 0.45);
-        color: #fecdd3;
+        background: var(--danger-hover-bg);
+        border-color: var(--danger-hover-border);
+        color: var(--danger-hover-text);
       }
       .notice-banner {
         font-size: 10px;
         line-height: 1.35;
         padding: 6px 8px;
         border-radius: 10px;
-        border: 1px solid rgba(244, 63, 94, 0.35);
-        background: rgba(244, 63, 94, 0.14);
-        color: #fecdd3;
+        border: 1px solid var(--danger-hover-border);
+        background: var(--danger-hover-bg);
+        color: var(--danger-hover-text);
         display: none;
+        flex-shrink: 0;
       }
       .notice-banner.visible {
         display: block;
       }
       .notice-banner.ok {
-        border-color: rgba(52, 211, 153, 0.35);
-        background: rgba(16, 185, 129, 0.14);
-        color: #a7f3d0;
+        border-color: var(--ok-border);
+        background: var(--ok-bg);
+        color: var(--ok-text);
       }
 
       .vision-ask-box {
@@ -464,6 +577,7 @@
         flex-direction: column;
         gap: 6px;
         margin-top: 2px;
+        flex-shrink: 0;
       }
       .vision-ask-box.visible {
         display: flex;
@@ -476,9 +590,9 @@
       .vision-select,
       .vision-prompt {
         width: 100%;
-        border: 1px solid rgba(196, 181, 253, 0.25);
-        background: rgba(10, 9, 20, 0.85);
-        color: #f5f3ff;
+        border: 1px solid var(--surface-border);
+        background: var(--input-bg);
+        color: var(--text-main);
         border-radius: 10px;
         padding: 6px 8px;
         font-size: 10.5px;
@@ -487,16 +601,17 @@
       }
       .vision-prompt:focus,
       .vision-select:focus {
-        border-color: rgba(196, 181, 253, 0.65);
+        border-color: var(--surface-border-hover);
       }
       .vision-answer-card {
         display: none;
         flex-direction: column;
         gap: 6px;
-        border: 1px solid rgba(196, 181, 253, 0.28);
-        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid var(--primary-border);
+        background: var(--meta-bg);
         border-radius: 12px;
         padding: 8px 9px;
+        flex-shrink: 0;
       }
       .vision-answer-card.visible {
         display: flex;
@@ -504,7 +619,7 @@
       .vision-answer-text {
         font-size: 11px;
         line-height: 1.45;
-        color: #f5f3ff;
+        color: var(--text-main);
         max-height: 150px;
         overflow-y: auto;
         white-space: pre-wrap;
@@ -512,7 +627,7 @@
       }
       .vision-answer-meta {
         font-size: 9.5px;
-        color: #a5b4fc;
+        color: var(--text-sub);
       }
 
       html.window-hidden * {
@@ -590,7 +705,7 @@
           </button>
           <div class="header-meta">
             <div id="statusTitle" class="title">NexusBlob</div>
-            <div id="statusSub" class="sub">Dark Glass Companion</div>
+            <div id="statusSub" class="sub">Spatial Glass Companion</div>
           </div>
           <button id="collapseBtn" class="collapse-btn" type="button" title="Collapse to Orb" aria-label="Collapse">
             &minus;
@@ -601,13 +716,28 @@
 
         <!-- Primary Menu View -->
         <div id="menuView" class="view-panel active">
+          <div class="vision-row" style="flex-shrink:0;">
+            <input
+              id="quickCmdInput"
+              class="vision-prompt"
+              type="text"
+              placeholder="Command: open youtube..."
+              maxlength="240"
+              aria-label="Quick command"
+            />
+            <button id="quickCmdBtn" class="act-btn confirm" type="button" style="min-width:44px; padding:6px 8px;">Go</button>
+          </div>
           <div class="menu-list">
             <button id="openMainBtn" class="menu-item primary" type="button">
               <span>Open NexusBlob Chat</span>
               <span class="menu-tag">2&times; Click</span>
             </button>
+            <button id="quickSeeBtn" class="menu-item" type="button">
+              <span>Quick See Screen</span>
+              <span id="quickSeeBadge" class="menu-tag">1-Click</span>
+            </button>
             <button id="visionBtn" class="menu-item" type="button">
-              <span>Capture Screen</span>
+              <span>Choose Window / Region</span>
               <span id="visionBadge" class="menu-tag">Ready</span>
             </button>
             <button id="snapBtn" class="menu-item" type="button">
@@ -637,32 +767,22 @@
           <div id="sourceList" class="source-scroll"></div>
         </div>
 
-        <!-- Explicit Preview & Confirmation View -->
+        <!-- Clean Simplified Preview & Ask View -->
         <div id="previewView" class="view-panel">
           <div class="panel-row">
-            <span class="section-label">Preview (RAM Only)</span>
-            <button id="previewBackBtn" class="back-btn" type="button">Menu</button>
+            <span class="section-label">Screen Preview</span>
+            <div style="display:flex; align-items:center; gap:5px;">
+              <button id="visionOptionsBtn" class="back-btn" type="button" aria-expanded="false">Options</button>
+              <button id="previewBackBtn" class="back-btn" type="button">Menu</button>
+            </div>
           </div>
 
           <div class="preview-frame">
             <img id="previewImg" alt="Captured screen preview" />
           </div>
 
-          <div class="meta-box">
-            <div id="previewMeta">No capture staged.</div>
-            <div id="previewStorageNote" class="meta-note">
-              Stored in RAM only · Not saved to disk · Camera &amp; AI OFF.
-            </div>
-            <div id="previewStaleBanner" class="stale-pill" role="status"></div>
-            <div class="retention-row">
-              <span class="retention-label">Context Retention</span>
-              <select id="visionRetentionSelect" class="vision-select" aria-label="Capture context retention mode" style="width:auto; flex:1; padding:3px 6px; font-size:9.5px;">
-                <option value="single_turn">Single Turn (clear after answer)</option>
-                <option value="session_until_cleared">Keep Until Cleared (follow-ups)</option>
-                <option value="ttl_5m">5-Minute Auto-Clear (follow-ups)</option>
-              </select>
-            </div>
-          </div>
+          <div id="previewMeta" class="meta-line">No capture staged.</div>
+          <div id="previewStaleBanner" class="stale-pill" role="status"></div>
 
           <div class="actions-bar">
             <button id="confirmCaptureBtn" class="act-btn confirm" type="button">Confirm</button>
@@ -671,18 +791,15 @@
           </div>
 
           <div id="visionAskBox" class="vision-ask-box">
-            <select id="visionModelSelect" class="vision-select" aria-label="Select local vision model">
-              <option value="">Auto-select compatible vision model</option>
-            </select>
             <div class="vision-row">
               <input
                 id="visionPromptInput"
                 class="vision-prompt"
                 type="text"
-                placeholder="Ask MINI BLOB what is on your screen..."
+                placeholder="Ask about this screen..."
                 maxlength="400"
               />
-              <button id="askVisionBtn" class="act-btn confirm" type="button" style="min-width:62px;">Ask</button>
+              <button id="askVisionBtn" class="act-btn confirm" type="button" style="min-width:58px;">Ask</button>
             </div>
             <div id="visionPendingActions" class="vision-row" style="display:none;">
               <button id="visionCheckStatusBtn" class="act-btn" type="button" style="flex:1;">Check Status</button>
@@ -690,13 +807,31 @@
             </div>
           </div>
 
+          <!-- Collapsible Advanced Options (kept clean by default) -->
+          <div id="visionOptionsPanel" class="options-panel">
+            <div id="previewStorageNote" class="meta-note" style="margin-top:0;">
+              Stored in RAM only · Not saved to disk · Camera OFF.
+            </div>
+            <div class="retention-row" style="margin-top:0;">
+              <span class="retention-label">Retention</span>
+              <select id="visionRetentionSelect" class="vision-select" aria-label="Capture context retention mode" style="width:auto; flex:1; padding:3px 6px; font-size:9.5px;">
+                <option value="single_turn">Single Turn (clear after answer)</option>
+                <option value="session_until_cleared">Keep Until Cleared (follow-ups)</option>
+                <option value="ttl_5m">5-Minute Auto-Clear (follow-ups)</option>
+              </select>
+            </div>
+            <select id="visionModelSelect" class="vision-select" aria-label="Select local vision model" style="font-size:9.5px; padding:4px 6px;">
+              <option value="">Auto-select compatible vision model</option>
+            </select>
+          </div>
+
           <div id="visionAnswerCard" class="vision-answer-card" role="region" aria-label="Vision answer">
             <div id="visionAnswerMeta" class="vision-answer-meta">Local Vision Answer</div>
             <div id="visionAnswerText" class="vision-answer-text"></div>
             <div class="vision-row">
               <button id="visionSendToChatBtn" class="act-btn confirm" type="button" style="flex:1;">Send to Chat</button>
-              <button id="visionFollowupBtn" class="act-btn" type="button" style="flex:1;">Capture Again</button>
-              <button id="visionClearContextBtn" class="act-btn danger" type="button" style="flex:1; display:none;">Clear Context</button>
+              <button id="visionFollowupBtn" class="act-btn" type="button" style="flex:1;">Retake</button>
+              <button id="visionClearContextBtn" class="act-btn danger" type="button" style="flex:1; display:none;">Clear</button>
               <button id="visionDoneBtn" class="act-btn" type="button" style="min-width:48px;">Done</button>
             </div>
           </div>

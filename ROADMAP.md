@@ -1,6 +1,6 @@
-# NEXUS Feature Roadmap & Implementation Status
+# NexusBlob Feature Roadmap & Implementation Status
 
-This document reflects the verified status of **NEXUS v1.5.0** across the **Phase 0 → Phase 5** architecture.
+This document reflects the verified status of **NexusBlob v1.5.0** across the **Phase 0 → Phase 5** architecture.
 
 ---
 

@@ -1235,6 +1235,25 @@ class VisionTaskManager:
                 detail=f"Cannot start vision inference while '{factory.coordinator.active_model}' is busy or quarantined.",
             )
 
+        target_prov = await provider._resolve_provider_for_model(target_model)
+        if not (hasattr(target_prov, "stream_vision_response") or hasattr(target_prov, "generate_vision_response")):
+            if (
+                factory.mode in ("auto", "embedded")
+                and not factory.coordinator.is_locked
+                and await factory.ollama_provider.is_available()
+            ):
+                target_prov = factory.ollama_provider
+        if not (hasattr(target_prov, "stream_vision_response") or hasattr(target_prov, "generate_vision_response")):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Screen vision requires Ollama (local vision engine), "
+                    f"but active provider '{target_prov.provider_id}' is text-only. "
+                    "Start Ollama or switch the AI engine to Ollama in Settings."
+                ),
+            )
+        resolved_vision_prov = target_prov
+
         abort_event = asyncio.Event()
         entry: Dict[str, Any] = {
             "request_id": clean_req_id,
@@ -1279,8 +1298,10 @@ class VisionTaskManager:
                 self._broadcast(entry, None)
 
             try:
-                target_prov = await provider._resolve_provider_for_model(target_model)
+                target_prov = resolved_vision_prov
                 await provider._enforce_single_residence_before(target_prov)
+                if target_prov is factory.ollama_provider and factory.embedded_provider.loaded_model is not None:
+                    await factory.embedded_provider.shutdown()
                 msgs = [*history_turns, {"role": "user", "content": clean_prompt}]
 
                 res: Optional[Dict[str, Any]] = None
@@ -1335,7 +1356,11 @@ class VisionTaskManager:
                 else:
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Active provider '{active_prov.provider_id}' does not support vision inference.",
+                        detail=(
+                            f"Screen vision requires Ollama (local vision engine), "
+                            f"but active provider '{target_prov.provider_id}' is text-only. "
+                            "Start Ollama or switch the AI engine to Ollama in Settings."
+                        ),
                     )
 
                 if not isinstance(res, dict) or not str(res.get("reply") or "").strip():

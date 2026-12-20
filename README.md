@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/banner.svg" alt="NEXUS Banner" width="100%" />
+<img src="./assets/banner.svg" alt="NexusBlob Banner" width="100%" />
 
 <br/><br/>
 
@@ -31,8 +31,8 @@
 
 Instead of blindly forwarding action commands to an unconstrained chat model or saturating laptop memory, NexusBlob puts a deterministic **Level 2 Action Router**, a **Win32 Hardware Admission Guard**, and **per-launch `X-NEXUS-Token` IPC security** ahead of local model inference (`Ollama` or standalone `llama-server` GGUF).
 
-- **Full Desktop Workspace (`NexusBlob` / Electron)**: `Today | Chat | Voice | Projects | Settings` top bar, streaming chat with SQLite FTS5 searchable history, **Conversation Revisions & Branching**, multi-model switcher & criteria task router, **Developer Project Planner & Option Advisor** + read-only code folder helper, Light/Dark Spatial Glass themes, and Settings access to **Action Log (with 24h Undo)**, **Visible Memory & Reminders**, **Approved Routines**, **Voice Studio**, **Email Notifier (metadata-only)**, and **Permissioned Research**.
-- **Floating Companion (`MINI BLOB`, `Ctrl+Shift+M` / `Alt+Space`)**: Compact dark-glass floating orb with explicit user-confirmed screen/window/region capture, streaming local vision (`POST /api/ai/vision/stream`), retention modes (`Single Turn` / `Keep Until Cleared` / `5-Min Auto-Clear`), and 1-click **"Send to Chat"** contextual handoff.
+- **Full Desktop Workspace (`NexusBlob` / Electron)**: `Today | Chat | Voice | Projects | Settings` top bar, streaming chat with SQLite FTS5 searchable history, **Conversation Revisions & Branching**, multi-model switcher & criteria task router, **Developer Project Planner & Option Advisor** + read-only code folder helper, Light/Dark Spatial Glass themes, single-column tabbed **Settings** (`General | AI & Hardware | Mini Blob & Voice | Integrations`), and access to **Action Log (with 24h Undo)**, **Visible Memory & Reminders**, **Approved Routines**, **Voice Studio** (with Audio → Text transcript & direct **`Ask AI & Speak`**), **Email Notifier (metadata-only)**, and **Permissioned Research**.
+- **Floating Companion (`MINI BLOB`, `Ctrl+Shift+M` / `Alt+Space`)**: Compact Spatial Glass floating orb synced live to Light/Dark theme, **Quick Command** bar (`open youtube`, `play lofi on youtube`, etc.), one-click **Quick See Screen** capture with explicit user confirmation, automatic on-demand local Ollama startup for vision (`POST /api/ai/vision/stream`), collapsible **Options** panel, retention modes (`Single Turn` / `Keep Until Cleared` / `5-Min Auto-Clear`), and 1-click **"Send to Chat"** contextual handoff.
 
 ---
 
@@ -45,14 +45,14 @@ Instead of blindly forwarding action commands to an unconstrained chat model or 
 - **Dual Local Inference Backends**: Supports external Ollama (`127.0.0.1:11434`), standalone embedded `llama-server` GGUF inference, and an automatic `MockAIProvider` fallback when offline.
 
 ### Security & Privacy Notice
-> No software or local AI system is hacker-proof. Always keep **Windows, Ollama/model runtimes, Python/Node dependencies, and NEXUS updated**, and review every Action Plan, File Organization preview, and Research approval card before confirming. See [`PRIVACY.md`](PRIVACY.md) and [`SECURITY.md`](SECURITY.md) for what runs locally vs. what requires explicit approval.
+> No software or local AI system is hacker-proof. Always keep **Windows, Ollama/model runtimes, Python/Node dependencies, and NexusBlob updated**, and review every Action Plan, File Organization preview, and Research approval card before confirming. See [`PRIVACY.md`](PRIVACY.md) and [`SECURITY.md`](SECURITY.md) for what runs locally vs. what requires explicit approval.
 
 ---
 
 ## System Architecture
 
 <div align="center">
-  <img src="./assets/nexus_architecture.jpg" alt="NEXUS Core System Architecture" width="100%" />
+  <img src="./assets/nexus_architecture.jpg" alt="NexusBlob Core System Architecture" width="100%" />
 </div>
 
 ```mermaid

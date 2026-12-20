@@ -1,10 +1,13 @@
 import { spawn, ChildProcess, execFile } from 'child_process';
+import fs from 'fs';
 import net from 'net';
 import path from 'path';
 
 export class ProcessManager {
   private backendProcess: ChildProcess | null = null;
   private backendPid: number | null = null;
+  private managedOllamaProcess: ChildProcess | null = null;
+  private managedOllamaPid: number | null = null;
   private backendPort: number = 8765;
   private sessionToken: string = '';
   private isShuttingDown: boolean = false;
@@ -168,6 +171,68 @@ export class ProcessManager {
     });
   }
 
+  public async ensureLocalOllamaRunning(baseDir: string, timeoutMs: number = 9000): Promise<boolean> {
+    const isReachable = async (): Promise<boolean> => {
+      try {
+        const res = await fetch('http://127.0.0.1:11434/api/version', {
+          signal: AbortSignal.timeout(1200),
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    };
+
+    // Never spawn a second server or take ownership if an external Ollama is already running.
+    if (await isReachable()) {
+      return true;
+    }
+
+    if (!this.managedOllamaProcess || this.managedOllamaProcess.killed) {
+      const bundledExe = path.join(baseDir, 'olama', 'ollama.exe');
+      const ollamaCmd = process.platform === 'win32' && fs.existsSync(bundledExe) ? bundledExe : 'ollama';
+      console.log(`[ProcessManager] Starting managed local Ollama server on-demand: ${ollamaCmd} serve`);
+      try {
+        const proc = spawn(ollamaCmd, ['serve'], {
+          windowsHide: true,
+          stdio: ['ignore', 'ignore', 'ignore'],
+        });
+        this.managedOllamaProcess = proc;
+        if (proc.pid) {
+          this.managedOllamaPid = proc.pid;
+          this.registerOwnedProcess(proc.pid);
+          console.log(`[ProcessManager] Managed Ollama PID ${proc.pid} registered as NEXUS-owned.`);
+        }
+        proc.on('error', (err) => {
+          console.warn(`[ProcessManager] Managed Ollama spawn failed: ${err.message}`);
+          if (this.managedOllamaPid) {
+            this.unregisterOwnedProcess(this.managedOllamaPid);
+          }
+          this.managedOllamaProcess = null;
+          this.managedOllamaPid = null;
+        });
+        proc.on('exit', () => {
+          if (this.managedOllamaPid) {
+            this.unregisterOwnedProcess(this.managedOllamaPid);
+          }
+          this.managedOllamaProcess = null;
+          this.managedOllamaPid = null;
+        });
+      } catch {
+        return false;
+      }
+    }
+
+    const deadline = Date.now() + Math.max(1000, timeoutMs);
+    while (Date.now() < deadline) {
+      if (await isReachable()) {
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return isReachable();
+  }
+
   public terminateOwnedProcess(pid: number): Promise<boolean> {
     if (!this.isOwnedProcess(pid)) {
       console.warn(`[ProcessManager] Skipped termination for PID ${pid}: ownership could not be verified.`);
@@ -233,10 +298,15 @@ export class ProcessManager {
       pidsToStop.add(this.backendPid);
       this.backendPid = null;
     }
+    if (this.managedOllamaPid) {
+      pidsToStop.add(this.managedOllamaPid);
+      this.managedOllamaPid = null;
+    }
 
     for (const pid of pidsToStop) {
       await this.terminateOwnedProcess(pid);
     }
     this.backendProcess = null;
+    this.managedOllamaProcess = null;
   }
 }

@@ -1335,6 +1335,7 @@ export interface NexusBridge {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
     setExpanded?: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => void;
+    setTheme?: (theme: 'light' | 'dark') => void;
     close?: () => void;
     reportBackgroundTask?: (task: BackgroundTaskState) => void;
     getFloatingState?: () => Promise<FloatingCompanionState>;
@@ -1402,6 +1403,13 @@ export interface NexusBridge {
     onVisionStreamEvent?: (callback: (evt: any) => void) => () => void;
     visionStatus?: (requestId: string, captureId?: string, captureGenerationSeq?: number) => Promise<any>;
     visionCancel?: (requestId: string) => Promise<any>;
+    runCommand?: (command: string) => Promise<{
+      ok: boolean;
+      handled?: boolean;
+      mode?: string;
+      reply?: string;
+      error?: string;
+    }>;
     sendContextToChat?: (req?: {
       captureId?: string;
       promptSummary?: string;

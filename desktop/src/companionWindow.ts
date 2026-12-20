@@ -48,7 +48,7 @@ export const DEFAULT_COMPANION_HEIGHT = 84;
 export const MIN_COMPANION_WIDTH = 72;
 export const MAX_COMPANION_WIDTH = 440;
 export const MIN_COMPANION_HEIGHT = 60;
-export const MAX_COMPANION_HEIGHT = 440;
+export const MAX_COMPANION_HEIGHT = 640;
 
 function pickBestWorkArea(
   bounds: Partial<CompanionBounds>,

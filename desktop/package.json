@@ -1,5 +1,5 @@
 {
-  "name": "nexus-desktop",
+  "name": "nexusblob-desktop",
   "version": "1.5.0",
   "description": "NexusBlob Desktop Shell with Process Supervisor & MINI BLOB",
   "main": "dist/main.js",

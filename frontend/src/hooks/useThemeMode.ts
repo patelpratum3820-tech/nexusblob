@@ -34,6 +34,7 @@ export function useThemeMode() {
 
   useEffect(() => {
     applyThemeClass(theme);
+    window.nexusAPI?.companion?.setTheme?.(theme);
   }, [theme]);
 
   useEffect(() => {
@@ -59,6 +60,7 @@ export function useThemeMode() {
   const setTheme = useCallback((next: NexusThemeMode) => {
     setThemeState(next);
     applyThemeClass(next);
+    window.nexusAPI?.companion?.setTheme?.(next);
     try {
       window.localStorage?.setItem(THEME_STORAGE_KEY, next);
       window.dispatchEvent(new CustomEvent(THEME_EVENT, { detail: next }));

@@ -41,6 +41,7 @@ export interface NexusIPCBridge {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
     setExpanded: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => void;
+    setTheme: (theme: 'light' | 'dark') => void;
     close: () => void;
     reportBackgroundTask: (task: BackgroundTaskPayload) => void;
     getFloatingState: () => Promise<any>;
@@ -81,6 +82,13 @@ export interface NexusIPCBridge {
     onVisionStreamEvent: (callback: (evt: any) => void) => () => void;
     visionStatus: (requestId: string, captureId?: string, captureGenerationSeq?: number) => Promise<any>;
     visionCancel: (requestId: string) => Promise<any>;
+    runCommand: (command: string) => Promise<{
+      ok: boolean;
+      handled?: boolean;
+      mode?: string;
+      reply?: string;
+      error?: string;
+    }>;
     sendContextToChat: (req?: {
       captureId?: string;
       promptSummary?: string;
@@ -134,6 +142,11 @@ contextBridge.exposeInMainWorld('nexusAPI', {
           width: opts?.width,
           height: opts?.height,
         });
+      }
+    },
+    setTheme: (theme: 'light' | 'dark') => {
+      if (theme === 'light' || theme === 'dark') {
+        ipcRenderer.send('companion:set-theme', theme);
       }
     },
     close: () => {
@@ -194,6 +207,8 @@ contextBridge.exposeInMainWorld('nexusAPI', {
       ipcRenderer.invoke('companion:vision-request-status', { requestId, captureId, captureGenerationSeq }),
     visionCancel: (requestId: string) =>
       ipcRenderer.invoke('companion:vision-cancel', { requestId }),
+    runCommand: (command: string) =>
+      ipcRenderer.invoke('companion:run-command', String(command ?? '')),
     sendContextToChat: (req?: { captureId?: string; promptSummary?: string; answerSummary?: string }) =>
       ipcRenderer.invoke('companion:send-context-to-chat', req || {}),
   },

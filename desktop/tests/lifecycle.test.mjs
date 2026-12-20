@@ -58,9 +58,16 @@ test('Electron main.ts enforces clean quit on window close, companion:close, and
   assert.equal(closeBlock.includes('enterMiniMode()'), false, 'mainWindow close must never force Mini Mode');
   assert.ok(closeBlock.includes('app.quit()'), 'mainWindow close must quit cleanly');
 
-  // Dynamic Island explicit close IPC handler must exist and hide companionWindow
+  // Dynamic Island explicit close & theme-sync IPC handlers must exist
   assert.ok(mainSrc.includes("ipcMain.on('companion:close'"), 'companion:close IPC handler must exist');
   assert.ok(preloadSrc.includes("ipcRenderer.send('companion:close')"), 'preload.ts must expose companion.close()');
+  const themeIdx = mainSrc.indexOf("ipcMain.on('companion:set-theme'");
+  assert.ok(themeIdx !== -1, 'companion:set-theme IPC handler must exist');
+  assert.ok(
+    mainSrc.slice(themeIdx, themeIdx + 200).includes('isTrustedRendererFrame(event)'),
+    'companion:set-theme must enforce trusted frame origin'
+  );
+  assert.ok(preloadSrc.includes("ipcRenderer.send('companion:set-theme'"), 'preload.ts must expose companion.setTheme()');
 
   // Both Electron windows must keep sandbox: true and contextIsolation: true
   const sandboxMatches = mainSrc.match(/sandbox:\s*true/g) || [];

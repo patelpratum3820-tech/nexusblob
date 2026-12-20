@@ -1,5 +1,16 @@
-import React, { useEffect, useState } from 'react';
-import { AudioLines, Mic, MicOff, Settings, Sparkles, Square, Volume2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AudioLines,
+  Copy,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Settings,
+  Sparkles,
+  Square,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
 import { api } from '../../services/api';
 import { usePushToTalk } from '../../hooks/usePushToTalk';
 import { VoiceStatus } from '../../types';
@@ -17,7 +28,13 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [transcript, setTranscript] = useState('');
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState(false);
+  const [isAskingAi, setIsAskingAi] = useState(false);
+  const [autoSpeakAfterTalk, setAutoSpeakAfterTalk] = useState(false);
+  const [aiReply, setAiReply] = useState<{ text: string; model?: string } | null>(null);
+  const [voiceTurns, setVoiceTurns] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const transcriptRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -32,32 +49,77 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     };
   }, []);
 
+  const speakText = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    setStatusError(null);
+    setSpeaking(true);
+    try {
+      const res = await api.voice.speak(clean, 'main_chat', true);
+      if (!res.started) {
+        setSpeaking(false);
+        setStatusError(res.reason || 'TTS playback was not started. Enable Voice in Settings if it is OFF.');
+      } else {
+        setTimeout(() => setSpeaking(false), Math.min(20000, Math.max(4000, clean.length * 80)));
+      }
+    } catch (err) {
+      setSpeaking(false);
+      setStatusError(err instanceof Error ? err.message : 'TTS playback unavailable');
+    }
+  };
+
+  const handleAskAiAndSpeak = async (overrideText?: string) => {
+    const question = (overrideText ?? transcript).trim();
+    if (!question || isAskingAi) {
+      if (!question) setStatusError('Speak with Push to Talk or type a question first.');
+      return;
+    }
+    setStatusError(null);
+    setStatusNote('Asking NexusBlob AI...');
+    setIsAskingAi(true);
+    try {
+      const nextHistory = [...voiceTurns.slice(-8), { role: 'user' as const, content: question }];
+      const res = await api.ai.chat(nextHistory);
+      const replyText = String(res?.reply || res?.message || res?.content || '').trim();
+      if (!replyText) {
+        setStatusError('AI returned an empty reply. Check your selected model in Settings.');
+        setStatusNote(null);
+        return;
+      }
+      const modelTag = typeof res?.model === 'string' ? res.model : undefined;
+      setAiReply({ text: replyText, model: modelTag });
+      setVoiceTurns([...nextHistory, { role: 'assistant', content: replyText }]);
+      setStatusNote('Answer ready — speaking aloud...');
+      await speakText(replyText);
+      setStatusNote('Done.');
+    } catch (err) {
+      setStatusNote(null);
+      setStatusError(err instanceof Error ? err.message : 'Could not get an AI response.');
+    } finally {
+      setIsAskingAi(false);
+    }
+  };
+
   const ptt = usePushToTalk({
     onTranscript: (text) => {
       setStatusError(null);
-      setTranscript((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+      const combined = transcript.trim() ? `${transcript.trim()} ${text}` : text;
+      setTranscript(combined);
+      setStatusNote('Transcribed audio to text.');
+      setTimeout(() => transcriptRef.current?.focus(), 30);
+      if (autoSpeakAfterTalk) {
+        void handleAskAiAndSpeak(combined);
+      }
     },
     onError: (err) => {
+      setStatusNote(null);
       setStatusError(err);
     },
   });
 
   const handleTestSpeak = async () => {
     const sample = transcript.trim() || 'NexusBlob local offline voice engine is ready.';
-    setStatusError(null);
-    setSpeaking(true);
-    try {
-      const res = await api.voice.speak(sample, 'main_chat', true);
-      if (!res.started) {
-        setSpeaking(false);
-        setStatusError(res.reason || 'TTS playback was not started.');
-      } else {
-        setTimeout(() => setSpeaking(false), 6000);
-      }
-    } catch (err) {
-      setSpeaking(false);
-      setStatusError(err instanceof Error ? err.message : 'TTS playback unavailable');
-    }
+    await speakText(sample);
   };
 
   return (
@@ -71,7 +133,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 <h2 className="text-lg font-semibold">Voice Studio</h2>
               </div>
               <p className="text-xs text-spatial-muted mt-0.5">
-                Push-to-Talk offline transcription and local TTS playback. Double-click MINI BLOB or press{' '}
+                Push-to-Talk offline transcription, direct AI voice answers, and local TTS playback. Double-click MINI BLOB or press{' '}
                 <span className="font-mono">Alt+Shift+V</span> anywhere.
               </p>
             </div>
@@ -92,8 +154,8 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 className={`w-2 h-2 rounded-full ${
                   ptt.isRecording
                     ? 'bg-spatial-red-fill animate-pulse'
-                    : ptt.isTranscribing
-                    ? 'bg-spatial-amber'
+                    : ptt.isTranscribing || isAskingAi
+                    ? 'bg-spatial-amber animate-pulse'
                     : voiceStatus?.voice_enabled
                     ? 'bg-spatial-green'
                     : 'bg-spatial-muted'
@@ -103,7 +165,11 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 {ptt.isRecording
                   ? 'Recording Push-to-Talk (16 kHz)...'
                   : ptt.isTranscribing
-                  ? 'Transcribing offline...'
+                  ? 'Transcribing audio to text...'
+                  : isAskingAi
+                  ? 'Thinking & preparing voice answer...'
+                  : speaking
+                  ? 'Speaking answer aloud...'
                   : voiceStatus?.voice_enabled
                   ? `Voice Ready · ${voiceStatus.settings?.voice_profile || 'default'}`
                   : 'Voice is OFF (Enable in Settings or click Record)'}
@@ -113,20 +179,16 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
             <LiquidAcousticRibbon
               size="studio"
               variant="light"
-              active={ptt.isRecording || speaking}
+              active={ptt.isRecording || speaking || isAskingAi}
               useLiveMic={ptt.isRecording}
             />
 
-            {statusError && (
-              <div className="text-xs text-spatial-amber text-center max-w-md">{statusError}</div>
-            )}
-
-            <div className="flex items-center gap-3 flex-wrap justify-center">
+            <div className="flex items-center gap-2.5 flex-wrap justify-center">
               <button
                 type="button"
                 onClick={ptt.toggleRecording}
-                disabled={ptt.isTranscribing}
-                className={`px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 transition-opacity ${
+                disabled={ptt.isTranscribing || isAskingAi}
+                className={`px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 transition-opacity disabled:opacity-50 ${
                   ptt.isRecording
                     ? 'bg-spatial-red-fill text-white'
                     : 'bg-spatial-ink text-spatial-inv hover:opacity-90'
@@ -134,6 +196,16 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               >
                 {ptt.isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 <span>{ptt.isRecording ? 'Stop & Transcribe' : 'Push to Talk'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!transcript.trim() || isAskingAi || ptt.isRecording}
+                onClick={() => void handleAskAiAndSpeak()}
+                className="px-4 py-2.5 rounded-full bg-spatial-blue text-white text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 disabled:opacity-45 transition-opacity"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>{isAskingAi ? 'Thinking...' : 'Ask AI & Speak'}</span>
               </button>
 
               <button
@@ -174,18 +246,125 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 <span>Send to Chat</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setAutoSpeakAfterTalk((v) => !v)}
+              aria-pressed={autoSpeakAfterTalk}
+              className={`px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                autoSpeakAfterTalk
+                  ? 'bg-spatial-blue/15 border-spatial-blue/40 text-spatial-blue'
+                  : 'vision-pill text-spatial-muted hover:text-spatial-ink'
+              }`}
+            >
+              {autoSpeakAfterTalk
+                ? 'Auto Ask AI & Speak: ON (hands-free after Push to Talk)'
+                : 'Auto Ask AI & Speak: OFF'}
+            </button>
           </div>
 
+          {statusError && (
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-spatial-amber" role="alert">
+              {statusError}
+            </div>
+          )}
+
+          {statusNote && !statusError && (
+            <div className="text-[11px] font-medium text-spatial-teal px-1" aria-live="polite">
+              {statusNote}
+            </div>
+          )}
+
           <div className="space-y-2">
-            <label className="text-xs font-semibold text-spatial-ink">Transcript</label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="voice-studio-transcript" className="text-xs font-semibold text-spatial-ink">
+                Transcript (Audio → Text)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!transcript.trim()}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(transcript).catch(() => {});
+                    setStatusNote('Transcript copied.');
+                  }}
+                  className="px-2.5 py-1 rounded-full vision-field text-[11px] text-spatial-ink inline-flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Copy</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!transcript.trim()}
+                  onClick={() => {
+                    setTranscript('');
+                    setStatusNote(null);
+                  }}
+                  className="px-2.5 py-1 rounded-full vision-field text-[11px] text-spatial-red inline-flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            </div>
             <textarea
+              id="voice-studio-transcript"
+              ref={transcriptRef}
               rows={3}
               value={transcript}
               onChange={(e) => setTranscript(e.target.value)}
-              placeholder="Captured speech or text to read aloud offline appears here..."
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  void handleAskAiAndSpeak();
+                }
+              }}
+              placeholder="Captured speech appears here — or type a question and click Ask AI & Speak..."
               className="w-full rounded-2xl vision-field p-3.5 text-sm text-spatial-ink placeholder:text-spatial-muted focus:outline-none resize-none"
             />
           </div>
+
+          {aiReply && (
+            <div className="rounded-2xl vision-field border border-spatial-blue/25 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 text-xs font-semibold text-spatial-ink">
+                  <Volume2 className="w-4 h-4 text-spatial-teal" />
+                  <span>AI Voice Reply</span>
+                  {aiReply.model && (
+                    <span className="font-mono text-[10.5px] font-normal text-spatial-muted px-2 py-0.5 rounded-full vision-pill">
+                      {aiReply.model}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void speakText(aiReply.text)}
+                    className="px-3 py-1 rounded-full vision-pill text-[11px] font-medium text-spatial-ink inline-flex items-center gap-1"
+                  >
+                    <Volume2 className="w-3 h-3 text-spatial-teal" />
+                    <span>Replay</span>
+                  </button>
+                  {speaking && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void api.voice.stop().catch(() => {});
+                        setSpeaking(false);
+                      }}
+                      className="px-3 py-1 rounded-full vision-pill text-[11px] font-medium text-spatial-red inline-flex items-center gap-1"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>Stop</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className="text-sm text-spatial-ink whitespace-pre-wrap leading-relaxed select-text">
+                {aiReply.text}
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </div>

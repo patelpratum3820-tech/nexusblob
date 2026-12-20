@@ -45,13 +45,15 @@ test('Standalone Mini Mode companion.html includes GPU-only motion states and re
   assert.ok(companionHtml.includes('@media (prefers-reduced-motion: reduce)'), 'Mini Mode companion must honor reduced motion');
   assert.ok(companionHtml.includes("img-src 'self' data:"), 'Companion CSP must permit preview data URLs');
   assert.ok(
-    companionHtml.includes('captureRegionBtn') &&
+    companionHtml.includes('quickSeeBtn') &&
+      companionHtml.includes('captureRegionBtn') &&
       companionHtml.includes('confirmCaptureBtn') &&
       companionHtml.includes('discardCaptureBtn') &&
       companionHtml.includes('visionAskBox') &&
       companionHtml.includes('askVisionBtn') &&
-      companionHtml.includes('visionAnswerCard'),
-    'Companion HTML must include Batch 4 capture & Batch 5 vision ask controls'
+      companionHtml.includes('visionAnswerCard') &&
+      companionHtml.includes('html.dark'),
+    'Companion HTML must include Light/Dark Spatial Glass theme, quick capture, Batch 4 capture & Batch 5 vision ask controls'
   );
 });
 
@@ -122,26 +124,42 @@ test('ActionLogView renders audit header, MemoryManager, ProjectList, Header, an
   assert.equal(headerHtml.includes('>Memory<'), false, 'Header should not clutter top nav with Memory');
 
   const { SettingsView } = await importTsxModule('src/components/settings/SettingsView.tsx');
-  const settingsHtml = ReactDOMServer.renderToStaticMarkup(
+  const settingsMetrics = {
+    cpu_percent: 20,
+    ram_used_gb: 9,
+    ram_total_gb: 16,
+    ram_available_gb: 7,
+    ram_load_percent: 56,
+    status: 'normal',
+    active_tasks_count: 0,
+    can_start_heavy_task: true,
+    hardware_tier_label: 'Balanced (16 GB RAM)',
+    timestamp: 0,
+  };
+  const settingsGeneralHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(SettingsView, {
-      metrics: {
-        cpu_percent: 20,
-        ram_used_gb: 9,
-        ram_total_gb: 16,
-        ram_available_gb: 7,
-        ram_load_percent: 56,
-        status: 'normal',
-        active_tasks_count: 0,
-        can_start_heavy_task: true,
-        hardware_tier_label: 'Balanced (16 GB RAM)',
-        timestamp: 0,
-      },
+      metrics: settingsMetrics,
       onExitApp: () => {},
+      initialSection: 'general',
     })
   );
-  assert.ok(settingsHtml.includes('Local AI Speed Benchmarks (On-Demand)'), 'SettingsView should render Benchmarks card');
-  assert.ok(settingsHtml.includes('AI Task Assignment'), 'SettingsView should render Task Assignment card');
-  assert.ok(settingsHtml.includes('Mute CPU / RAM Resource Alerts in Chat'), 'SettingsView should render Mute Alerts switch');
+  assert.ok(settingsGeneralHtml.includes('General'), 'SettingsView should render General tab');
+  assert.ok(settingsGeneralHtml.includes('AI &amp; Hardware'), 'SettingsView should render AI & Hardware tab');
+  assert.ok(settingsGeneralHtml.includes('Mini Blob &amp; Voice'), 'SettingsView should render Mini Blob & Voice tab');
+  assert.ok(settingsGeneralHtml.includes('Integrations'), 'SettingsView should render Integrations tab');
+  assert.ok(settingsGeneralHtml.includes('Exit NexusBlob Fully'), 'SettingsView should brand Exit button as NexusBlob');
+  assert.ok(settingsGeneralHtml.includes('Appearance &amp; Spatial Theme'), 'General tab should render theme card');
+
+  const settingsAiHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      metrics: settingsMetrics,
+      onExitApp: () => {},
+      initialSection: 'ai',
+    })
+  );
+  assert.ok(settingsAiHtml.includes('Local AI Speed Benchmarks (On-Demand)'), 'AI tab should render Benchmarks card');
+  assert.ok(settingsAiHtml.includes('AI Task Assignment'), 'AI tab should render Task Assignment card');
+  assert.ok(settingsAiHtml.includes('Mute CPU / RAM Resource Alerts in Chat'), 'AI tab should render Mute Alerts switch');
 });
 
 test('api.ts attaches X-NEXUS-Token and enforces user_typed / shutdown headers', async () => {
@@ -200,66 +218,76 @@ test('SettingsView derives hardware-scaled RAM presets without exceeding host RA
   assert.ok(bounds64.presetsGb.includes(48));
   assert.ok(bounds64.presetsGb.every((v) => v <= 64));
 
-  const settings16Html = ReactDOMServer.renderToStaticMarkup(
+  const base16Metrics = {
+    cpu_percent: 25,
+    ram_used_gb: 6.2,
+    ram_total_gb: 15.7,
+    ram_available_gb: 9.5,
+    ram_load_percent: 39,
+    status: 'normal',
+    active_tasks_count: 0,
+    can_start_heavy_task: true,
+    timestamp: 0,
+  };
+  const settingsAi16Html = ReactDOMServer.renderToStaticMarkup(
     React.createElement(SettingsView, {
-      metrics: {
-        cpu_percent: 25,
-        ram_used_gb: 6.2,
-        ram_total_gb: 15.7,
-        ram_available_gb: 9.5,
-        ram_load_percent: 39,
-        status: 'normal',
-        active_tasks_count: 0,
-        can_start_heavy_task: true,
-        timestamp: 0,
-      },
+      metrics: base16Metrics,
       onExitApp: () => {},
+      initialSection: 'ai',
     })
   );
-  assert.ok(settings16Html.includes('Max selectable: 12 GB'));
-  assert.equal(settings16Html.includes('>32 GB<'), false);
-  assert.ok(settings16Html.includes('Voice Intelligence'));
-  assert.ok(settings16Html.includes('Hardware-Aware Model Setup &amp; Shipped Catalog'));
-  assert.ok(settings16Html.includes('Declarative Skills &amp; Versioned Manifests'));
-  assert.ok(settings16Html.includes('Arbitrary Code Plugins Locked'));
-  assert.ok(settings16Html.includes('Optional Remote Access (Tailscale Only · OFF by Default)'));
-  assert.ok(settings16Html.includes('Disable Remote Access Now'));
-  assert.ok(settings16Html.includes('Read-Only Email Notifier'));
-  assert.ok(settings16Html.includes('Windows Credential Manager'));
-  assert.ok(settings16Html.includes('How Email Notifier Works &amp; 3-Step Setup'));
+  assert.ok(settingsAi16Html.includes('Max selectable: 12 GB'));
+  assert.equal(settingsAi16Html.includes('>32 GB<'), false);
+  assert.ok(settingsAi16Html.includes('Hardware-Aware Model Setup &amp; Shipped Catalog'));
+
+  const settingsCompanionHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      metrics: base16Metrics,
+      onExitApp: () => {},
+      initialSection: 'companion',
+    })
+  );
+  assert.ok(settingsCompanionHtml.includes('Voice Intelligence'));
+  assert.ok(settingsCompanionHtml.includes('Push-to-Talk Only'));
+  assert.ok(settingsCompanionHtml.includes('MINI BLOB Floating Companion'));
+  assert.ok(settingsCompanionHtml.includes('Enable Floating MINI BLOB'));
+  assert.ok(settingsCompanionHtml.includes('Launch MINI BLOB Automatically When NexusBlob Starts (OFF by Default)'));
+  assert.ok(settingsCompanionHtml.includes('Windows OS login startup remains disabled'));
+  assert.ok(settingsCompanionHtml.includes('Global Toggle Shortcut'));
+  assert.ok(settingsCompanionHtml.includes('Screen Capture'));
+  assert.ok(settingsCompanionHtml.includes('Camera Access'));
+  assert.ok(settingsCompanionHtml.includes('Disabled'));
+  assert.ok(settingsCompanionHtml.includes('Screen capture and camera access are not enabled yet'));
+
+  const settingsIntegrationsHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      metrics: base16Metrics,
+      onExitApp: () => {},
+      initialSection: 'integrations',
+    })
+  );
+  assert.ok(settingsIntegrationsHtml.includes('Declarative Skills &amp; Versioned Manifests'));
+  assert.ok(settingsIntegrationsHtml.includes('Arbitrary Code Plugins Locked'));
+  assert.ok(settingsIntegrationsHtml.includes('Optional Remote Access (Tailscale Only · OFF by Default)'));
+  assert.ok(settingsIntegrationsHtml.includes('Disable Remote Access Now'));
+  assert.ok(settingsIntegrationsHtml.includes('Read-Only Email Notifier'));
+  assert.ok(settingsIntegrationsHtml.includes('Windows Credential Manager'));
+  assert.ok(settingsIntegrationsHtml.includes('How Email Notifier Works &amp; 3-Step Setup'));
+
   const cssSource = fs.readFileSync(path.join(frontendRoot, 'src', 'styles', 'index.css'), 'utf8');
   assert.ok(cssSource.includes('html.dark select option'));
-  assert.ok(settings16Html.includes('Push-to-Talk Only'));
-  assert.ok(settings16Html.includes('Appearance &amp; Spatial Theme'));
-  assert.ok(settings16Html.includes('Light Glass'));
-  assert.ok(settings16Html.includes('Dark Mode'));
-  assert.ok(settings16Html.includes('MINI BLOB Floating Companion'));
-  assert.ok(settings16Html.includes('Enable Floating MINI BLOB'));
-  assert.ok(settings16Html.includes('Launch MINI BLOB Automatically When NexusBlob Starts (OFF by Default)'));
-  assert.ok(settings16Html.includes('Windows OS login startup remains disabled'));
-  assert.ok(settings16Html.includes('Global Toggle Shortcut'));
-  assert.ok(settings16Html.includes('Screen Capture'));
-  assert.ok(settings16Html.includes('Camera Access'));
-  assert.ok(settings16Html.includes('Disabled'));
-  assert.ok(settings16Html.includes('Screen capture and camera access are not enabled yet'));
 
   const darkSettingsHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(SettingsView, {
-      metrics: {
-        cpu_percent: 25,
-        ram_used_gb: 6.2,
-        ram_total_gb: 15.7,
-        ram_available_gb: 9.5,
-        ram_load_percent: 39,
-        status: 'normal',
-        active_tasks_count: 0,
-        can_start_heavy_task: true,
-        timestamp: 0,
-      },
+      metrics: base16Metrics,
       onExitApp: () => {},
       theme: 'dark',
+      initialSection: 'general',
     })
   );
+  assert.ok(darkSettingsHtml.includes('Appearance &amp; Spatial Theme'));
+  assert.ok(darkSettingsHtml.includes('Light Glass'));
+  assert.ok(darkSettingsHtml.includes('Dark Mode'));
   assert.ok(darkSettingsHtml.includes('aria-pressed="true"'));
 });
 

@@ -12,9 +12,13 @@
   const openMainBtn = document.getElementById('openMainBtn');
   const snapBtn = document.getElementById('snapBtn');
   const snapLabel = document.getElementById('snapLabel');
+  const quickSeeBtn = document.getElementById('quickSeeBtn');
+  const quickSeeBadge = document.getElementById('quickSeeBadge');
   const visionBtn = document.getElementById('visionBtn');
   const visionBadge = document.getElementById('visionBadge');
   const hideBtn = document.getElementById('hideBtn');
+  const quickCmdInput = document.getElementById('quickCmdInput');
+  const quickCmdBtn = document.getElementById('quickCmdBtn');
 
   const menuView = document.getElementById('menuView');
   const pickerView = document.getElementById('pickerView');
@@ -24,6 +28,8 @@
   const captureRegionBtn = document.getElementById('captureRegionBtn');
   const sourceList = document.getElementById('sourceList');
   const previewBackBtn = document.getElementById('previewBackBtn');
+  const visionOptionsBtn = document.getElementById('visionOptionsBtn');
+  const visionOptionsPanel = document.getElementById('visionOptionsPanel');
   const previewImg = document.getElementById('previewImg');
   const previewMeta = document.getElementById('previewMeta');
   const previewStorageNote = document.getElementById('previewStorageNote');
@@ -49,10 +55,24 @@
 
   const COLLAPSED_SIZE = { width: 84, height: 84 };
   const VIEW_SIZES = {
-    menu: { width: 236, height: 224 },
+    menu: { width: 256, height: 306 },
     picker: { width: 284, height: 326 },
-    preview: { width: 324, height: 472 },
+    preview: { width: 324, height: 422 },
   };
+
+  function syncPreviewWindowHeight() {
+    if (!expanded || activeView !== 'preview') return;
+    let h = 422;
+    if (captureNotice?.classList.contains('visible')) h += 46;
+    if (visionOptionsPanel?.classList.contains('open')) h += 88;
+    if (visionPendingActions && visionPendingActions.style.display !== 'none') h += 38;
+    if (visionAnswerCard?.classList.contains('visible')) h += 116;
+    api?.companion?.setExpanded?.({
+      expanded: true,
+      width: VIEW_SIZES.preview.width,
+      height: Math.min(640, h),
+    });
+  }
   const DRAG_THRESHOLD_PX = 6;
   const CLICK_DISAMBIGUATION_MS = 220;
 
@@ -130,10 +150,17 @@
     if (!text) {
       captureNotice.textContent = '';
       captureNotice.className = 'notice-banner';
+      syncPreviewWindowHeight();
       return;
     }
     captureNotice.textContent = text;
     captureNotice.className = `notice-banner visible ${tone === 'ok' ? 'ok' : ''}`;
+    syncPreviewWindowHeight();
+  }
+
+  function applyCompanionTheme(theme) {
+    if (theme !== 'light' && theme !== 'dark') return;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
   }
 
   function setCapturingIndicator(capturing) {
@@ -141,7 +168,7 @@
     orbBtn?.classList.toggle('thinking', isCapturing);
     miniOrbBtn?.classList.toggle('thinking', isCapturing);
     if (statusSub) {
-      statusSub.textContent = isCapturing ? 'Capturing screen…' : 'Dark Glass Companion';
+      statusSub.textContent = isCapturing ? 'Capturing screen…' : 'Spatial Glass Companion';
     }
   }
 
@@ -317,6 +344,7 @@
     }
     visionAnswerCard?.classList.add('visible');
     if (visionPendingActions) visionPendingActions.style.display = 'none';
+    syncPreviewWindowHeight();
 
     const usedPrompt = (promptForHistory || lastVisionPromptText || '').trim();
     if (usedPrompt && String(res?.reply || '').trim()) {
@@ -411,20 +439,34 @@
           'error'
         );
       } else {
-        showNotice(res?.error || 'Vision query failed; your confirmed capture was kept for retry.', 'error');
+        if (visionPendingActions) visionPendingActions.style.display = 'none';
+        if (!String(visionAnswerText?.textContent || '').trim()) {
+          visionAnswerCard?.classList.remove('visible');
+          if (visionAnswerMeta) visionAnswerMeta.textContent = 'Local Vision Answer';
+        }
+        const rawErr = String(res?.error || '');
+        const friendlyErr = rawErr.toLowerCase().includes('embedded')
+          ? 'Screen vision needs Ollama. Start Ollama or switch the AI engine to Ollama in Settings.'
+          : rawErr || 'Vision query failed; your confirmed capture was kept for retry.';
+        showNotice(friendlyErr, 'error');
         if (!res?.retryable) {
           activeVisionRequestId = null;
           lastVisionPromptHash = null;
         }
       }
     } catch (err) {
+      if (visionPendingActions) visionPendingActions.style.display = 'none';
+      if (!String(visionAnswerText?.textContent || '').trim()) {
+        visionAnswerCard?.classList.remove('visible');
+        if (visionAnswerMeta) visionAnswerMeta.textContent = 'Local Vision Answer';
+      }
       showNotice(err instanceof Error ? err.message : 'Vision request error.');
     } finally {
       isAskingVision = false;
       if (askVisionBtn) askVisionBtn.disabled = false;
       orbBtn?.classList.remove('thinking');
       miniOrbBtn?.classList.remove('thinking');
-      if (statusSub && !isCapturing) statusSub.textContent = 'Dark Glass Companion';
+      if (statusSub && !isCapturing) statusSub.textContent = 'Spatial Glass Companion';
     }
   }
 
@@ -495,6 +537,39 @@
     } catch (err) {
       sourceList.textContent = '';
       showNotice(err instanceof Error ? err.message : 'Failed to list capture sources.');
+    }
+  }
+
+  async function runQuickDisplayCapture() {
+    if (isCapturing || !api?.companion?.captureListSources || !api?.companion?.captureScreen) {
+      await openCapturePicker();
+      return;
+    }
+    showNotice('');
+    setExpanded(true, 'menu');
+    setCapturingIndicator(true);
+    try {
+      const data = await api.companion.captureListSources();
+      const displays = Array.isArray(data?.displays) ? data.displays : [];
+      if (displays.length === 0 || !displays[0]?.sourceId) {
+        setCapturingIndicator(false);
+        await openCapturePicker();
+        return;
+      }
+      const res = await api.companion.captureScreen({
+        mode: 'display',
+        sourceId: displays[0].sourceId,
+      });
+      if (!res?.ok || !res.capture) {
+        showNotice(res?.error || 'Could not capture your primary display.');
+        return;
+      }
+      renderCapturePreview(res.capture);
+      showNotice('Preview ready. Click Confirm to keep in RAM and ask.', 'ok');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Quick capture failed.');
+    } finally {
+      setCapturingIndicator(false);
     }
   }
 
@@ -705,8 +780,55 @@
   miniOrbBtn?.addEventListener('click', () => setExpanded(false));
   collapseBtn?.addEventListener('click', () => setExpanded(false));
 
+  let isRunningQuickCmd = false;
+
+  async function runQuickCommand() {
+    if (isRunningQuickCmd || !api?.companion?.runCommand) return;
+    const cmd = (quickCmdInput?.value || '').trim();
+    if (!cmd) {
+      showNotice('Type a command like "open youtube".');
+      return;
+    }
+    isRunningQuickCmd = true;
+    if (quickCmdBtn) quickCmdBtn.disabled = true;
+    showNotice('');
+    try {
+      const res = await api.companion.runCommand(cmd);
+      if (!res?.ok) {
+        showNotice(res?.error || 'Could not run command.');
+        return;
+      }
+      if (res.handled) {
+        if (quickCmdInput) quickCmdInput.value = '';
+        showNotice(res.reply || 'Done.', res.mode === 'executed' ? 'ok' : 'error');
+        return;
+      }
+      showNotice('Not a quick action yet — open NexusBlob Chat for general questions.');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Command failed.');
+    } finally {
+      isRunningQuickCmd = false;
+      if (quickCmdBtn) quickCmdBtn.disabled = false;
+    }
+  }
+
+  quickCmdBtn?.addEventListener('click', () => {
+    void runQuickCommand();
+  });
+
+  quickCmdInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void runQuickCommand();
+    }
+  });
+
   openMainBtn?.addEventListener('click', () => {
     triggerOpenMainOnce();
+  });
+
+  quickSeeBtn?.addEventListener('click', () => {
+    void runQuickDisplayCapture();
   });
 
   visionBtn?.addEventListener('click', () => {
@@ -716,6 +838,13 @@
   pickerBackBtn?.addEventListener('click', () => {
     showNotice('');
     setView('menu');
+  });
+
+  visionOptionsBtn?.addEventListener('click', () => {
+    const isOpen = visionOptionsPanel?.classList.toggle('open') || false;
+    visionOptionsBtn.setAttribute('aria-expanded', String(isOpen));
+    visionOptionsBtn.textContent = isOpen ? 'Hide' : 'Options';
+    syncPreviewWindowHeight();
   });
 
   previewBackBtn?.addEventListener('click', () => {
@@ -745,6 +874,9 @@
       };
       renderCapturePreview(currentCapture);
       showNotice('Screenshot confirmed in RAM. Ask your question below.', 'ok');
+      setTimeout(() => {
+        visionPromptInput?.focus();
+      }, 40);
     } catch (err) {
       showNotice(err instanceof Error ? err.message : 'Confirmation failed.');
     }
@@ -925,6 +1057,12 @@
   if (api?.companion?.getVisionCapabilities) {
     void Promise.resolve(api.companion.getVisionCapabilities())
       .then((caps) => {
+        if (quickSeeBtn) {
+          quickSeeBtn.disabled = !caps?.screenCaptureSupported;
+        }
+        if (quickSeeBadge) {
+          quickSeeBadge.textContent = caps?.screenCaptureSupported ? '1-Click' : 'Locked';
+        }
         if (visionBtn) {
           visionBtn.disabled = !caps?.screenCaptureSupported;
         }
@@ -966,6 +1104,12 @@
 
   api?.companion?.onStateChange?.((state) => {
     if (!state || typeof state !== 'object') return;
+    if (state.theme === 'light' || state.theme === 'dark') {
+      applyCompanionTheme(state.theme);
+    }
+    if (state.type === 'theme') {
+      return;
+    }
     if (state.type === 'background_task') {
       if (statusTitle && state.title) statusTitle.textContent = String(state.title);
       if (statusSub && !isCapturing && state.detail) statusSub.textContent = String(state.detail);

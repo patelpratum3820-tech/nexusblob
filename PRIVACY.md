@@ -1,11 +1,11 @@
-# NEXUS Privacy Policy
+# NexusBlob Privacy Policy
 
-NEXUS is built as a local-first AI desktop workspace for Windows. This document states only what the current codebase actually does.
+NexusBlob is built as a local-first AI desktop workspace for Windows. This document states only what the current codebase actually does.
 
 ## 1. Data Stored Locally on Your PC
 - Conversations, FTS5 search indexes, saved memory items, notes/reminders, research audit logs, task assignments, benchmark scores, and action/undo logs are stored locally inside `backend/data/nexus.db` (SQLite WAL).
 - Pre-migration database backups are stored locally inside `backend/data/backups/`.
-- No analytics, telemetry, crash reports, or conversation histories are uploaded to NEXUS authors or any central cloud server.
+- No analytics, telemetry, crash reports, or conversation histories are uploaded to NexusBlob authors or any central cloud server.
 
 ## 2. Local AI Inference & Voice
 - Chat, embeddings (`nomic-embed-text`), speech-to-text (`faster-whisper`), and text-to-speech (`SAPI5`) execute locally on `127.0.0.1` via local Ollama or embedded `llama-server`.
@@ -19,4 +19,4 @@ Nothing leaves your PC unless **you explicitly initiate or approve it**:
 ## 4. Safety Boundaries & Honest Limitations
 - Every memory write and UI-tree inspection passes through `backend/app/core/scrubber.py` to block/redact common API key, token, and private key patterns. This is a **safety net, not a guarantee** — never intentionally store passwords or sensitive credentials in chat or memory.
 - Untrusted text from web pages, attached files, or model outputs cannot trigger OS actions.
-- No software is 100% immune to compromise: keep Windows, Ollama, Python/Node dependencies, and NEXUS updated, and review every approval prompt before confirming.
+- No software is 100% immune to compromise: keep Windows, Ollama, Python/Node dependencies, and NexusBlob updated, and review every approval prompt before confirming.

@@ -59,6 +59,7 @@ let isEnteringMiniMode = false;
 let isGenerationBusy = false;
 let miniIdleTimer: NodeJS.Timeout | null = null;
 const MINI_IDLE_UNLOAD_MS = 120_000;
+let currentAppTheme: 'light' | 'dark' = 'light';
 let latestBackgroundTask: Record<string, any> = {
   active: false,
   title: 'NexusBlob Ready',
@@ -452,6 +453,7 @@ const ALLOWED_COMPANION_ACTIONS = new Set(['voice_toggle', 'quick_prompt', 'open
 function pushCompanionState(extra?: Record<string, any>): void {
   const payload = {
     type: 'background_task',
+    theme: currentAppTheme,
     ...latestBackgroundTask,
     ...(extra || {}),
   };
@@ -840,6 +842,7 @@ async function createCompanionWindow(): Promise<void> {
 
   installNavigationGuards(companionWindow);
   await companionWindow.loadFile(COMPANION_HTML_PATH);
+  pushCompanionState({ type: 'theme', theme: currentAppTheme });
 
   companionWindow.on('closed', () => {
     companionWindow = null;
@@ -1272,6 +1275,18 @@ ipcMain.on('companion:toggle', (event) => {
   }
 });
 
+ipcMain.on('companion:set-theme', (event, rawTheme: unknown) => {
+  if (!isTrustedRendererFrame(event)) return;
+  if (rawTheme !== 'light' && rawTheme !== 'dark') return;
+  currentAppTheme = rawTheme;
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.webContents.send('companion:state-update', {
+      type: 'theme',
+      theme: currentAppTheme,
+    });
+  }
+});
+
 ipcMain.on('companion:resize', (event, rawArg: unknown) => {
   if (!isTrustedRendererFrame(event)) return;
   if (!companionWindow || companionWindow.isDestroyed()) return;
@@ -1590,6 +1605,7 @@ ipcMain.handle('companion:vision-ask', async (event, rawReq: unknown) => {
   const capturedGenSeq = staged.generationSeq;
 
   try {
+    await processMgr.ensureLocalOllamaRunning(ROOT_DIR);
     const form = buildVisionMultipartForm(staged, {
       prompt,
       requestId,
@@ -1704,6 +1720,7 @@ ipcMain.handle('companion:vision-stream', async (event, rawReq: unknown) => {
   };
 
   try {
+    await processMgr.ensureLocalOllamaRunning(ROOT_DIR);
     const form = buildVisionMultipartForm(staged, {
       prompt,
       requestId,
@@ -1932,6 +1949,43 @@ ipcMain.handle('companion:send-context-to-chat', async (event, rawReq: unknown) 
     mainWindow.webContents.send('companion:state-update', payload);
   }
   return { ok: true, context: payload.context };
+});
+
+ipcMain.handle('companion:run-command', async (event, rawCommand: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:run-command request');
+  }
+  const command = typeof rawCommand === 'string' ? rawCommand.trim().slice(0, 300) : '';
+  if (!command) {
+    return { ok: false, handled: false, error: 'Type a command like "open youtube".' };
+  }
+  try {
+    const res = await fetch(`${processMgr.getBackendBaseUrl()}/api/actions/route`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-NEXUS-Token': SESSION_TOKEN,
+      },
+      body: JSON.stringify({ message: command, input_source: 'user_typed' }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        handled: false,
+        error: typeof data?.detail === 'string' ? data.detail : `Command failed (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      handled: Boolean(data?.handled),
+      mode: typeof data?.mode === 'string' ? data.mode : '',
+      reply: typeof data?.reply === 'string' ? data.reply : '',
+    };
+  } catch (err: any) {
+    return { ok: false, handled: false, error: err?.message || 'Could not reach NexusBlob backend.' };
+  }
 });
 
 ipcMain.handle('companion:vision-cancel', async (event, rawReq: unknown) => {
