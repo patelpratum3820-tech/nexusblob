@@ -19,11 +19,7 @@
 
 <br/>
 
-<img src="./assets/nexus_showcase.jpg" alt="NexusBlob Workspace & MINI BLOB Showcase" width="100%" />
-
-<br/><br/>
-
-<img src="./assets/nexusblob_brand_sheet.jpg" alt="NexusBlob Official Light and Dark Logo Identity" width="100%" />
+<img src="./assets/nexus_showcase.svg" alt="NexusBlob Spatial Glass Workspace & MINI BLOB Showcase" width="100%" />
 
 </div>
 
