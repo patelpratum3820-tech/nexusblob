@@ -744,10 +744,22 @@ if (!gotSingleInstanceLock) {
 }
 
 // App Lifecycle
+function resolveBackendPython(): string {
+  const candidates = [
+    path.join(ROOT_DIR, 'backend', '.venv', 'Scripts', 'python.exe'),
+    path.join(ROOT_DIR, '.venv', 'Scripts', 'python.exe'),
+    path.join(ROOT_DIR, 'backend', '.venv', 'bin', 'python'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'python';
+}
+
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   Menu.setApplicationMenu(null);
-  await processMgr.startBackend(ROOT_DIR, SESSION_TOKEN);
+  await processMgr.startBackend(ROOT_DIR, SESSION_TOKEN, resolveBackendPython());
   await createMainWindow();
   await createCompanionWindow();
   createTray();
