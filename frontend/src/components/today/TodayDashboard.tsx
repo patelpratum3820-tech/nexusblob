@@ -22,6 +22,7 @@ import {
 } from '../../types';
 import { LiquidAcousticRibbon } from '../voice/LiquidAcousticRibbon';
 import { useDraggableOffset } from '../../hooks/useDraggableOffset';
+import { OdometerNumber, SegmentedMeter } from '../ui/MotionPrimitives';
 
 interface TodayDashboardProps {
   briefingTitle: string;
@@ -39,6 +40,7 @@ interface TodayDashboardProps {
   focusMode: boolean;
   searchQuery: string;
   revealed?: boolean;
+  theme?: 'light' | 'dark';
 }
 
 export const TodayDashboard: React.FC<TodayDashboardProps> = ({
@@ -57,6 +59,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   focusMode,
   searchQuery,
   revealed = true,
+  theme = 'light',
 }) => {
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [newTaskText, setNewTaskText] = useState('');
@@ -86,6 +89,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     : messagesSummary;
 
   const pendingTaskCount = tasks.filter((t) => !t.completed).length;
+  const completedTaskCount = tasks.filter((t) => t.completed).length;
+  const taskCompletionPercent = tasks.length > 0 ? Math.round((completedTaskCount / tasks.length) * 100) : 0;
 
   const handleTaskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,7 +115,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     <div className="h-full flex flex-col justify-between gap-3.5 overflow-hidden">
       {/* Scrollable Bento Workspace */}
       <div className="flex-1 overflow-y-auto pr-1 space-y-3.5 pb-1">
-        {/* Morning / Evening Briefing Banner */}
+        {/* Morning / Evening Briefing Banner + Video-2 Orb Insight Indicator */}
         <div
           style={{ '--reveal-delay': '60ms' } as React.CSSProperties}
           className={`warm-briefing-card rounded-[22px] px-5 py-3.5 ${
@@ -118,9 +123,33 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           } ${focusMode ? 'opacity-45' : 'opacity-100'}`}
         >
           <div className="flex items-center justify-between gap-4">
-            <div className="space-y-0.5">
-              <h2 className="text-[15px] font-semibold text-ink">{briefingTitle}</h2>
-              <p className="text-xs text-ink-muted">{briefingBody}</p>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="relative w-8 h-8 rounded-full flex items-center justify-center shrink-0">
+                <span
+                  className={`intro-orb-halo absolute inset-0 rounded-full ${
+                    theme === 'dark'
+                      ? 'bg-[#e2b76b]/15 border border-[#e2b76b]/30'
+                      : 'bg-sky-400/20 border border-sky-400/35'
+                  }`}
+                />
+                <span
+                  className="w-3.5 h-3.5 rounded-full"
+                  style={{
+                    background:
+                      theme === 'dark'
+                        ? 'radial-gradient(circle at 35% 30%, #F5E6CC 0%, #E2B76B 55%, #9C7432 100%)'
+                        : 'radial-gradient(circle at 35% 30%, #E0F2FE 0%, #38BDF8 50%, #0071A4 100%)',
+                    boxShadow:
+                      theme === 'dark'
+                        ? '0 0 12px rgba(226,183,107,0.45)'
+                        : '0 0 12px rgba(56,189,248,0.55)',
+                  }}
+                />
+              </div>
+              <div className="space-y-0.5 min-w-0">
+                <h2 className="text-[15px] font-semibold text-ink">{briefingTitle}</h2>
+                <p className="text-xs text-ink-muted">{briefingBody}</p>
+              </div>
             </div>
             <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/75 border border-white text-[11px] font-medium text-ink shrink-0">
               <Clock className="w-3 h-3 text-amber-700" />
@@ -238,20 +267,27 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 {meetings.map((mtg) => (
                   <div
                     key={mtg.id}
-                    className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+                    className="py-2.5 first:pt-0 last:pb-0 space-y-1.5"
                   >
-                    <div>
-                      <div className="text-xs font-bold font-mono text-ink">{mtg.time}</div>
-                      <div className="text-xs text-ink-muted mt-0.5">
-                        <span className="font-medium text-ink">{mtg.title}</span> ·{' '}
-                        <span className={mtg.isUrgent ? 'text-amber-700 font-semibold' : ''}>
-                          {mtg.startsIn}
-                        </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold font-mono text-ink">{mtg.time}</div>
+                        <div className="text-xs text-ink-muted mt-0.5">
+                          <span className="font-medium text-ink">{mtg.title}</span> ·{' '}
+                          <span className={mtg.isUrgent ? 'text-amber-700 font-semibold' : ''}>
+                            {mtg.startsIn}
+                          </span>
+                        </div>
                       </div>
+                      <span className="text-[10px] px-2.5 py-1 rounded-full bg-white/80 border border-white text-ink-muted shrink-0">
+                        {mtg.participants}
+                      </span>
                     </div>
-                    <span className="text-[10px] px-2.5 py-1 rounded-full bg-white/80 border border-white text-ink-muted shrink-0">
-                      {mtg.participants}
-                    </span>
+                    {mtg.isUrgent && (
+                      <div className="h-1 w-full rounded-full bg-black/[0.06] overflow-hidden">
+                        <div className="h-full w-3/4 rounded-full bg-gradient-to-r from-amber-500 to-orange-400" />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -264,12 +300,19 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 revealed ? 'reveal-card' : ''
               }`}
             >
-              <div className="obsidian-card rounded-t-[22px] px-4 py-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="text-[13px] font-semibold text-white">Important Tasks</span>
-                  <span className="text-xs font-mono text-white/65">· {pendingTaskCount}</span>
+              <div className="obsidian-card rounded-t-[22px] px-4 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    <span className="text-[13px] font-semibold text-white">Important Tasks</span>
+                    <span className="text-xs font-mono text-white/65 inline-flex items-center gap-1">
+                      · <OdometerNumber value={pendingTaskCount} />
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono text-sky-300 whitespace-nowrap shrink-0">
+                    <OdometerNumber value={taskCompletionPercent} suffix="% done" />
+                  </span>
                 </div>
-                <MoreHorizontal className="w-4 h-4 text-white/60" />
+                <SegmentedMeter percent={taskCompletionPercent} segments={14} tone="emerald" />
               </div>
 
               <div className="p-4 flex-1 flex flex-col justify-between gap-3">
@@ -346,21 +389,20 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </section>
           </div>
 
-          {/* RIGHT COLUMN: Voice Access (Right Side) + Quick Context */}
+          {/* RIGHT COLUMN: Voice Access (Light Frosted Glass in Light Mode / Warm Obsidian in Dark Mode) + Quick Context */}
           <div className="md:col-span-4 flex flex-col gap-3">
-            <div
+            <section
               style={{ '--reveal-delay': '210ms' } as React.CSSProperties}
-              className={`obsidian-glow-border rounded-[24px] shadow-[0_18px_38px_-12px_rgba(17,19,23,0.36)] ${
+              className={`glass-card glint-card rounded-[22px] p-4 flex flex-col justify-between min-h-[194px] overflow-hidden ${
                 revealed ? 'reveal-card' : ''
-              }`}
+              } ${focusMode ? 'opacity-50' : 'opacity-100'}`}
             >
-              <section className="obsidian-glow-inner p-3.5 flex flex-col justify-between min-h-[194px] overflow-hidden">
               <div className="flex items-center justify-between">
-                <span className="text-[14px] font-semibold text-white">Voice Access</span>
+                <span className="text-[14px] font-semibold text-ink">Voice Access</span>
                 <button
                   onClick={onOpenVoiceStudio}
                   title="Open Full Voice Studio"
-                  className="text-[11px] text-white/65 hover:text-white flex items-center gap-1"
+                  className="text-[11px] text-ink-muted hover:text-ink flex items-center gap-1"
                 >
                   Studio <MoreHorizontal className="w-3.5 h-3.5" />
                 </button>
@@ -369,10 +411,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               <div className="flex flex-col items-center justify-center py-2">
                 <LiquidAcousticRibbon
                   size="studio"
+                  variant={theme === 'dark' ? 'warm-night' : 'light'}
                   active={isVoiceListening}
                   intensity={isVoiceListening ? 0.85 : 0.25}
                 />
-                <p className="text-xs mt-1 text-center font-medium text-white/85">
+                <p className="text-xs mt-1 text-center font-medium text-ink-muted">
                   {isVoiceListening
                     ? 'Listening... summarize morning mails'
                     : 'Voice paused · Tap mic to speak'}
@@ -382,10 +425,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               <div className="flex items-center justify-center gap-3 pt-1">
                 <button
                   onClick={() => setIsVoiceListening((p) => !p)}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center border ${
+                  className={`w-9 h-9 rounded-full flex items-center justify-center border transition-colors ${
                     isVoiceListening
-                      ? 'bg-icy/20 border-icy/50 text-icy'
-                      : 'bg-white/10 border-white/15 text-white hover:bg-white/20'
+                      ? 'bg-sky-600 border-sky-500 text-white shadow-sm'
+                      : 'bg-obsidian border-transparent text-white hover:bg-obsidian/90'
                   }`}
                   title={isVoiceListening ? 'Listening Active' : 'Start Voice'}
                 >
@@ -393,14 +436,13 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 </button>
                 <button
                   onClick={() => setIsVoiceListening(false)}
-                  className="w-9 h-9 rounded-full bg-white text-obsidian flex items-center justify-center hover:bg-white/90"
+                  className="w-9 h-9 rounded-full bg-white hover:bg-black/[0.04] border border-black/10 text-ink flex items-center justify-center"
                   title="Stop Voice Capture"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
                 </button>
               </div>
-              </section>
-            </div>
+            </section>
 
             {/* Quick Context Outlined Pill Card */}
             <section
@@ -473,7 +515,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             type="text"
             value={chatInput}
             onChange={(e) => setChatInput(e.target.value)}
-            placeholder="Ask NEXUS anything..."
+            placeholder="Ask NexusBlob anything..."
             className="flex-1 bg-transparent text-xs text-white placeholder-white/55 focus:outline-none px-1"
           />
 
@@ -496,7 +538,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
           <button
             type="submit"
-            title="Send to NEXUS Chat"
+            title="Send to NexusBlob Chat"
             className="w-8 h-8 rounded-full bg-white text-obsidian flex items-center justify-center hover:bg-white/90 shrink-0"
           >
             <ArrowUp className="w-4 h-4" />

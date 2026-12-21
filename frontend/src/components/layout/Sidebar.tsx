@@ -68,7 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <NexusLogo size={24} variant="obsidian" className="shrink-0" />
             {!isCollapsed && (
               <span className="text-[15px] font-bold tracking-tight text-ink whitespace-nowrap">
-                NEXUS
+                Nexus<span className="text-sky-500">Blob</span>
               </span>
             )}
           </div>

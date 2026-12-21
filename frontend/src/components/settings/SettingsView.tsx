@@ -1,15 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Cpu, Power, Settings, ShieldCheck, Sliders } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Cpu, Moon, Power, Settings, ShieldCheck, Sliders, Sun } from 'lucide-react';
 import { api } from '../../services/api';
 import { ResourceLimits, ResourceMetrics } from '../../types';
 import { AiBenchmarksAndRoutingCard } from './AiBenchmarksAndRoutingCard';
+import { OdometerNumber, SegmentedMeter } from '../ui/MotionPrimitives';
 
 interface SettingsViewProps {
   metrics: ResourceMetrics;
+  theme?: 'light' | 'dark';
+  onChangeTheme?: (theme: 'light' | 'dark') => void;
   onExitApp: () => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ metrics, onExitApp }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  metrics,
+  theme = 'light',
+  onChangeTheme,
+  onExitApp,
+}) => {
   const [limits, setLimits] = useState<ResourceLimits>({
     max_cpu_percent: 80,
     min_ram_gb: 2.0,
@@ -66,27 +74,112 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ metrics, onExitApp }
             className="px-4 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1.5"
           >
             <Power className="w-3.5 h-3.5" />
-            Exit NEXUS Fully
+            Exit NexusBlob Fully
           </button>
         </div>
 
-        {/* Hardware Grid */}
+        {/* Appearance & Spatial Theme */}
+        {onChangeTheme && (
+          <div
+            style={{ '--stagger-i': 1 } as React.CSSProperties}
+            className="content-cascade glint-card rounded-2xl bg-white/80 border border-white p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-ink">Appearance &amp; Spatial Theme</h3>
+              <span className="text-[11px] font-mono text-ink-muted">
+                {theme === 'dark' ? 'Warm Night Obsidian' : 'Warm Mist Glass'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => onChangeTheme('light')}
+                className={`rounded-2xl p-4 text-left border transition-all flex items-center justify-between ${
+                  theme === 'light'
+                    ? 'border-sky-500 ring-2 ring-sky-400/25 bg-white/95'
+                    : 'border-black/10 bg-white/60 hover:bg-white/80'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-full bg-[#ECEEF2] border border-black/10 flex items-center justify-center text-amber-600">
+                    <Sun className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-ink">Light Glass</div>
+                    <div className="text-[11px] text-ink-muted">Warm Pearl Mist Surface</div>
+                  </div>
+                </div>
+                {theme === 'light' && <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onChangeTheme('dark')}
+                className={`rounded-2xl p-4 text-left border transition-all flex items-center justify-between ${
+                  theme === 'dark'
+                    ? 'border-sky-400 ring-2 ring-sky-400/25 bg-white/95'
+                    : 'border-black/10 bg-white/60 hover:bg-white/80'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-full bg-[#15161a] border border-white/15 flex items-center justify-center text-[#e2b76b]">
+                    <Moon className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-ink">Dark Mode</div>
+                    <div className="text-[11px] text-ink-muted">Warm Night Obsidian (Low-Glare)</div>
+                  </div>
+                </div>
+                {theme === 'dark' && <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Hardware Grid with Odometer Readouts & Segmented LED Meters */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
-            { label: 'CPU Utilization', value: `${metrics.cpu_percent}%` },
-            { label: 'Available RAM', value: `${metrics.ram_available_gb} GB` },
-            { label: 'Total RAM', value: `${metrics.ram_total_gb} GB` },
-            { label: 'Active Workers', value: `${metrics.active_tasks_count}` },
+            {
+              label: 'CPU Utilization',
+              num: Math.round(metrics.cpu_percent),
+              suffix: '%',
+              meter: metrics.cpu_percent,
+              tone: (metrics.cpu_percent > 75 ? 'amber' : 'cyan') as 'cyan' | 'amber',
+            },
+            {
+              label: 'Available RAM',
+              num: metrics.ram_available_gb,
+              suffix: ' GB',
+              meter: Math.max(0, 100 - metrics.ram_load_percent),
+              tone: (metrics.ram_available_gb < 2 ? 'red' : 'emerald') as 'emerald' | 'red',
+            },
+            {
+              label: 'Total RAM',
+              num: metrics.ram_total_gb,
+              suffix: ' GB',
+              meter: null,
+              tone: 'cyan' as const,
+            },
+            {
+              label: 'Active Workers',
+              num: metrics.active_tasks_count,
+              suffix: '',
+              meter: null,
+              tone: 'cyan' as const,
+            },
           ].map((tile, idx) => (
             <div
               key={tile.label}
-              style={{ '--stagger-i': idx + 1 } as React.CSSProperties}
-              className="content-cascade glint-card rounded-2xl bg-white/80 border border-white p-3.5"
+              style={{ '--stagger-i': idx + 2 } as React.CSSProperties}
+              className="content-cascade glint-card rounded-2xl bg-white/80 border border-white p-3.5 space-y-2"
             >
-              <span className="text-[11px] text-ink-muted block">{tile.label}</span>
-              <span className="text-base font-mono font-semibold text-ink mt-0.5 block">
-                {tile.value}
-              </span>
+              <div>
+                <span className="text-[11px] text-ink-muted block">{tile.label}</span>
+                <span className="text-base font-mono font-semibold text-ink mt-0.5 block">
+                  <OdometerNumber value={tile.num} suffix={tile.suffix} />
+                </span>
+              </div>
+              {tile.meter !== null && <SegmentedMeter percent={tile.meter} segments={10} tone={tile.tone} />}
             </div>
           ))}
         </div>

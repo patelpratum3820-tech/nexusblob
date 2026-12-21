@@ -53,6 +53,15 @@ export const App: React.FC = () => {
   );
   const [privateMode, setPrivateMode] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem('nexusblob_theme') === 'dark'
+        ? 'dark'
+        : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [isMinimizedToIsland, setIsMinimizedToIsland] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -82,6 +91,16 @@ export const App: React.FC = () => {
     can_start_heavy_task: true,
     timestamp: Date.now() / 1000,
   });
+
+  // Apply light/dark theme class on <html>
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+    }
+    try {
+      window.localStorage?.setItem('nexusblob_theme', theme);
+    } catch {}
+  }, [theme]);
 
   // Low-frequency backend resource polling
   useEffect(() => {
@@ -160,7 +179,18 @@ export const App: React.FC = () => {
     if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
     exitTimerRef.current = setTimeout(() => {
       setExitingTab(null);
-    }, 300);
+    }, 190);
+  };
+
+  const getTabEnterClass = (tab: NavigationTab, dir: 'down' | 'up'): string => {
+    if (tab === 'today') return 'tab-enter-today';
+    if (tab === 'chat' || tab === 'voice' || tab === 'messages') {
+      return dir === 'down' ? 'tab-enter-comm-next' : 'tab-enter-comm-prev';
+    }
+    if (tab === 'projects' || tab === 'discovery' || tab === 'research') {
+      return 'tab-enter-work';
+    }
+    return 'tab-enter-system';
   };
 
   const handleOpenFullChat = (prompt?: string) => {
@@ -225,6 +255,7 @@ export const App: React.FC = () => {
           focusMode={focusMode}
           searchQuery={searchQuery}
           revealed={!isGhost && revealed}
+          theme={theme}
         />
       );
     }
@@ -241,7 +272,7 @@ export const App: React.FC = () => {
       );
     }
     if (tab === 'voice') {
-      return <VoiceStudioView onSendToChat={(txt) => !isGhost && handleOpenFullChat(txt)} />;
+      return <VoiceStudioView theme={theme} onSendToChat={(txt) => !isGhost && handleOpenFullChat(txt)} />;
     }
     if (tab === 'messages') {
       return (
@@ -290,6 +321,8 @@ export const App: React.FC = () => {
     return (
       <SettingsView
         metrics={metrics}
+        theme={theme}
+        onChangeTheme={setTheme}
         onExitApp={() => !isGhost && setShowExitModal(true)}
       />
     );
@@ -299,7 +332,9 @@ export const App: React.FC = () => {
     <div className="w-screen h-screen pearl-silk-canvas relative overflow-hidden flex flex-col items-center justify-center p-3 sm:p-5 pt-[68px] sm:pt-[72px] select-none">
       {/* Subtle 3D Sculpted Silk Ribbons Behind Transparent Shell */}
       <svg
-        className="pointer-events-none absolute inset-0 w-full h-full opacity-75"
+        className={`pointer-events-none absolute inset-0 w-full h-full transition-opacity duration-500 ${
+          theme === 'dark' ? 'opacity-15' : 'opacity-75'
+        }`}
         viewBox="0 0 1440 900"
         preserveAspectRatio="none"
         aria-hidden="true"
@@ -362,6 +397,8 @@ export const App: React.FC = () => {
               activeModel="Local 8B"
               focusMode={focusMode}
               onToggleFocusMode={() => setFocusMode((prev) => !prev)}
+              theme={theme}
+              onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
               onMinimizeToIsland={handleMinimizeToIsland}
               onMinimizeWindow={handleMinimizeWindow}
               onExitRequest={() => setShowExitModal(true)}
@@ -381,28 +418,10 @@ export const App: React.FC = () => {
 
               <div
                 key={`enter-${activeTab}-${tabSwitchKey}`}
-                className={`h-full ${
-                  tabDirection === 'down' ? 'tab-enter-down' : 'tab-enter-up'
-                }`}
+                className={`h-full ${tabSwitchKey > 0 ? getTabEnterClass(activeTab, tabDirection) : ''}`}
               >
                 {renderTabContent(activeTab, false)}
               </div>
-
-              {/* Luminous Horizon Light-Blade Sweep on every Tab Switch */}
-              {tabSwitchKey > 0 && (
-                <div
-                  key={`blade-${tabSwitchKey}`}
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute inset-0 z-30 ${
-                    tabDirection === 'down' ? 'tab-blade-sweep-down' : 'tab-blade-sweep-up'
-                  }`}
-                >
-                  <div className="relative w-full">
-                    <div className="horizon-light-blade" />
-                    <div className="horizon-light-bloom" />
-                  </div>
-                </div>
-              )}
             </main>
           </div>
         </div>
@@ -426,7 +445,7 @@ export const App: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/25 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="glass-card rounded-[24px] p-6 w-full max-w-sm space-y-4 bg-white/95">
             <div className="space-y-1">
-              <h3 className="text-base font-semibold text-ink">Exit NEXUS?</h3>
+              <h3 className="text-base font-semibold text-ink">Exit NexusBlob?</h3>
               <p className="text-xs text-ink-muted">
                 This will stop the local AI worker and close the Dynamic Island overlay. Use{' '}
                 <span className="font-semibold text-ink">Mini</span> to keep the Dynamic Island running.
@@ -450,9 +469,10 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Apple-Style Cursive Intro + Pin 3 Sparkle Card + Horizon Beam Reveal */}
+      {/* Restored Apple-Style Cursive Intro + Horizon Beam Reveal */}
       {showIntro && (
         <GlassIntroOverlay
+          theme={theme}
           onRevealStart={() => setRevealed(true)}
           onComplete={() => {
             setRevealed(true);

@@ -9,7 +9,7 @@ interface LiquidAcousticRibbonProps {
   /** Enable real microphone Web Audio reactivity when active */
   useLiveMic?: boolean;
   size?: 'island' | 'composer' | 'studio';
-  variant?: 'dark' | 'light';
+  variant?: 'dark' | 'light' | 'warm-night';
   className?: string;
 }
 
@@ -138,6 +138,12 @@ export const LiquidAcousticRibbon: React.FC<LiquidAcousticRibbonProps> = ({
               { freq: 3.0, speed: -0.75, ampScale: 0.72, alpha: active ? 0.78 : 0.25, width: size === 'studio' ? 1.6 : 1.15, color: '#0EA5E9' },
               { freq: 1.6, speed: 0.55, ampScale: 0.52, alpha: active ? 0.6 : 0.2, width: 1.1, color: '#6366F1' },
             ]
+          : variant === 'warm-night'
+          ? [
+              { freq: 2.1, speed: 1.0, ampScale: 1.0, alpha: active ? 0.9 : 0.45, width: size === 'studio' ? 2.0 : 1.5, color: '#E2B76B' },
+              { freq: 3.0, speed: -0.75, ampScale: 0.72, alpha: active ? 0.68 : 0.25, width: size === 'studio' ? 1.5 : 1.15, color: '#D4A373' },
+              { freq: 1.6, speed: 0.55, ampScale: 0.52, alpha: active ? 0.5 : 0.18, width: 1.0, color: '#E4E4E7' },
+            ]
           : [
               { freq: 2.1, speed: 1.0, ampScale: 1.0, alpha: active ? 0.92 : 0.45, width: size === 'studio' ? 2.0 : 1.5, color: '#7DD3FC' },
               { freq: 3.0, speed: -0.75, ampScale: 0.72, alpha: active ? 0.72 : 0.22, width: size === 'studio' ? 1.5 : 1.15, color: '#38BDF8' },
@@ -168,6 +174,12 @@ export const LiquidAcousticRibbon: React.FC<LiquidAcousticRibbonProps> = ({
           grad.addColorStop(0.5, '#38BDF8');
           grad.addColorStop(0.8, strand.color);
           grad.addColorStop(1, 'rgba(0, 113, 164, 0)');
+        } else if (variant === 'warm-night') {
+          grad.addColorStop(0, 'rgba(226, 183, 107, 0)');
+          grad.addColorStop(0.2, strand.color);
+          grad.addColorStop(0.5, '#F5E6CC');
+          grad.addColorStop(0.8, strand.color);
+          grad.addColorStop(1, 'rgba(226, 183, 107, 0)');
         } else {
           grad.addColorStop(0, 'rgba(56, 189, 248, 0)');
           grad.addColorStop(0.2, strand.color);

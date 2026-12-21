@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -21,9 +22,9 @@ export default {
           muted: '#262932',
         },
         ink: {
-          DEFAULT: '#141518',
-          muted: '#5C6068',
-          subtle: '#8B909A',
+          DEFAULT: 'rgb(var(--ink) / <alpha-value>)',
+          muted: 'rgb(var(--ink-muted) / <alpha-value>)',
+          subtle: 'rgb(var(--ink-subtle) / <alpha-value>)',
         },
         icy: {
           DEFAULT: '#38BDF8',

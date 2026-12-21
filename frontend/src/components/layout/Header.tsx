@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Bell, Maximize2, Minimize2, Minus, Moon, Search, Square, X } from 'lucide-react';
+import { Bell, Maximize2, Minimize2, Minus, Moon, Search, Square, Sun, Target, X } from 'lucide-react';
 import { ResourceMetrics } from '../../types';
+import { OdometerNumber } from '../ui/MotionPrimitives';
 
 interface HeaderProps {
   greeting: string;
@@ -10,6 +11,8 @@ interface HeaderProps {
   activeModel: string;
   focusMode: boolean;
   onToggleFocusMode: () => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onMinimizeToIsland: () => void;
   onMinimizeWindow: () => void;
   onExitRequest: () => void;
@@ -24,6 +27,8 @@ export const Header: React.FC<HeaderProps> = ({
   activeModel,
   focusMode,
   onToggleFocusMode,
+  theme = 'light',
+  onToggleTheme,
   onMinimizeToIsland,
   onMinimizeWindow,
   onExitRequest,
@@ -35,16 +40,16 @@ export const Header: React.FC<HeaderProps> = ({
   const shortModel = activeModel.includes('gemma3') ? 'Gemma 3' : activeModel;
 
   return (
-    <header className="min-h-[48px] flex items-center justify-between gap-2.5 px-1 shrink-0 select-none electron-drag">
-      {/* Left Greeting */}
-      <div className="min-w-0 hidden xl:flex items-center gap-2 electron-no-drag shrink-0">
+    <header className="min-h-[48px] flex items-center justify-between gap-2 px-1 shrink-0 select-none electron-drag">
+      {/* Left Greeting (2xl+ so 1280px expanded sidebar never clips window controls) */}
+      <div className="min-w-0 hidden 2xl:flex items-center gap-2 electron-no-drag shrink-0">
         <h1 className="text-[20px] font-semibold tracking-tight text-ink whitespace-nowrap">
           {greeting}
         </h1>
       </div>
 
-      {/* Center White Search Capsule */}
-      <div className="flex-1 min-w-[150px] max-w-sm electron-no-drag">
+      {/* Center Search Capsule */}
+      <div className="flex-1 min-w-[110px] max-w-xs sm:max-w-sm electron-no-drag">
         <div className="glass-pill-light rounded-full p-1 pr-2.5 flex items-center gap-2 focus-within:ring-2 focus-within:ring-obsidian/15 transition-all">
           <div className="w-6 h-6 rounded-full bg-obsidian text-white flex items-center justify-center shrink-0">
             <Search className="w-3 h-3" />
@@ -89,10 +94,21 @@ export const Header: React.FC<HeaderProps> = ({
           />
           <span className="font-medium hidden sm:inline">{shortModel}</span>
           <span className="text-ink-subtle hidden sm:inline">·</span>
-          <span>{Math.round(metrics.cpu_percent)}%</span>
+          <OdometerNumber value={Math.round(metrics.cpu_percent)} suffix="%" />
           <span className="text-ink-subtle">·</span>
-          <span>{Math.round(metrics.ram_available_gb)}GB</span>
+          <OdometerNumber value={Math.round(metrics.ram_available_gb)} suffix="GB" />
         </div>
+
+        {/* Theme Switch (Light Pearl vs Smoked Midnight Dark) */}
+        {onToggleTheme && (
+          <button
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? 'Switch to Light Glass Mode' : 'Switch to Smoked Midnight Dark Mode'}
+            className="w-7 h-7 rounded-full glass-pill-light text-ink-muted hover:text-ink flex items-center justify-center shrink-0 transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+        )}
 
         {/* Focus Mode Toggle */}
         <button
@@ -104,7 +120,7 @@ export const Header: React.FC<HeaderProps> = ({
               : 'glass-pill-light text-ink-muted hover:text-ink'
           }`}
         >
-          <Moon className="w-3.5 h-3.5" />
+          <Target className="w-3.5 h-3.5" />
         </button>
 
         {/* Notifications Bell */}
@@ -167,7 +183,7 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
           <button
             onClick={onExitRequest}
-            title="Exit NEXUS"
+            title="Exit NexusBlob"
             className="w-6 h-6 rounded-full hover:bg-red-500/15 text-ink-muted hover:text-red-600 flex items-center justify-center transition-colors"
           >
             <X className="w-3 h-3" />

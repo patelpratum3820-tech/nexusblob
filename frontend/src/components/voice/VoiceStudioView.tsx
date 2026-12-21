@@ -3,6 +3,7 @@ import { AudioLines, Mic, Sparkles, Square, Volume2 } from 'lucide-react';
 import { LiquidAcousticRibbon } from './LiquidAcousticRibbon';
 
 interface VoiceStudioViewProps {
+  theme?: 'light' | 'dark';
   onSendToChat: (text: string) => void;
 }
 
@@ -13,6 +14,7 @@ const TONE_MODES = [
 ] as const;
 
 export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
+  theme = 'light',
   onSendToChat,
 }) => {
   const [isListening, setIsListening] = useState(false);
@@ -60,17 +62,22 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
           </div>
         </div>
 
-        {/* Central Light Spatial Glass Voice Stage */}
+        {/* Central Spatial Glass Voice Stage */}
         <div
           style={{ '--stagger-i': 1 } as React.CSSProperties}
-          className="content-cascade glint-card rounded-[26px] border border-white bg-gradient-to-br from-white/90 via-sky-50/70 to-white/85 shadow-[0_18px_40px_-14px_rgba(17,19,23,0.12),inset_0_1px_0_rgba(255,255,255,0.95)] p-8 flex flex-col items-center justify-center gap-6 min-h-[286px]"
+          className="content-cascade glint-card rounded-[26px] border border-white bg-gradient-to-br from-white/90 via-sky-50/70 to-white/85 dark:from-[#1f2127] dark:via-[#191a1f] dark:to-[#1d1e24] shadow-[0_18px_40px_-14px_rgba(17,19,23,0.12),inset_0_1px_0_rgba(255,255,255,0.95)] dark:shadow-[0_18px_40px_-14px_rgba(0,0,0,0.5)] p-8 flex flex-col items-center justify-center gap-6 min-h-[286px]"
         >
           <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/90 border border-black/[0.08] text-[11px] font-medium text-ink shadow-sm">
             <span className={`w-2 h-2 rounded-full ${isListening ? 'bg-sky-500 animate-pulse' : 'bg-ink-subtle/50'}`} />
             <span>{isListening ? 'Voice Capture Active' : 'Standby'}</span>
           </div>
 
-          <LiquidAcousticRibbon size="studio" variant="light" active={isListening} intensity={0.9} />
+          <LiquidAcousticRibbon
+            size="studio"
+            variant={theme === 'dark' ? 'warm-night' : 'light'}
+            active={isListening}
+            intensity={0.9}
+          />
 
           <div className="max-w-xl text-center space-y-2">
             <p className="text-sm font-medium text-ink leading-relaxed">{transcript}</p>

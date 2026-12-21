@@ -3,17 +3,19 @@ import { Sparkles } from 'lucide-react';
 import { NexusLogo } from '../brand/NexusLogo';
 
 interface GlassIntroOverlayProps {
+  theme?: 'light' | 'dark';
   onRevealStart?: () => void;
   onComplete: () => void;
 }
 
 /**
- * Connected 3-Act Intro Choreography (Matches User's Uploaded Luminous Horizon Reference):
- * - Act 1 (0s -> 2.3s): Apple NexusLogo + unhurried cursive "nexus" draw
- * - Act 2 (2.3s -> 4.25s): Luminous Horizon Light-Blade slices open the glowing NEXUS OS card
- * - Act 3 (4.25s -> 4.85s): Same light-blade sweeps open seamlessly into the live workspace
+ * Restored & Lag-Free 3-Act Apple Cursive + Luminous Horizon Intro:
+ * - Act 1 (0s -> 2.1s): Final NB+Blob Logo + smooth Apple "nexus" cursive stroke draw
+ * - Act 2 (2.1s -> 3.6s): Luminous Horizon Light-Blade slices open the NexusBlob OS card
+ * - Act 3 (3.6s -> 4.15s): Pure GPU transform+opacity reveal into live workspace (0 blur lag)
  */
 export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
+  theme = 'light',
   onRevealStart,
   onComplete,
 }) => {
@@ -42,8 +44,8 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
           { strokeDashoffset: 0, opacity: 1 },
         ],
         {
-          duration: 1900,
-          delay: 220,
+          duration: 1800,
+          delay: 160,
           easing: 'cubic-bezier(0.32, 0.08, 0.24, 1)',
           fill: 'forwards',
         }
@@ -61,8 +63,8 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
           { strokeDashoffset: 0, opacity: 1 },
         ],
         {
-          duration: 420,
-          delay: 980,
+          duration: 380,
+          delay: 900,
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
           fill: 'forwards',
         }
@@ -72,12 +74,10 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
     const targetPhrase = 'Personal AI Workspace Ready';
     let typeTimer: ReturnType<typeof setInterval> | null = null;
 
-    // Luminous horizon slit flashes open right after cursive draw
     const tSlit = setTimeout(() => {
       setPhase('slit');
-    }, 2280);
+    }, 2080);
 
-    // Card unfolds directly from the horizon slit
     const tCard = setTimeout(() => {
       setPhase('card');
       let idx = 0;
@@ -87,19 +87,18 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
         if (idx >= targetPhrase.length && typeTimer) {
           clearInterval(typeTimer);
         }
-      }, 38);
-    }, 2660);
+      }, 32);
+    }, 2440);
 
-    // Connected outward expansion + horizon blade sweep into live workspace
     const tExpand = setTimeout(() => {
       setPhase('expand');
       onRevealStartRef.current?.();
-    }, 4350);
+    }, 3650);
 
     const tDone = setTimeout(() => {
       setPhase('done');
       onCompleteRef.current();
-    }, 4920);
+    }, 4150);
 
     return () => {
       clearTimeout(tSlit);
@@ -112,6 +111,8 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
 
   if (phase === 'done') return null;
 
+  const isDark = theme === 'dark';
+
   return (
     <div
       onClick={() => {
@@ -120,21 +121,15 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
         onCompleteRef.current();
       }}
       title="Click anywhere to skip"
-      className={`fixed inset-0 z-50 flex items-center justify-center cursor-pointer transition-opacity duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity] ${
+      className={`pearl-silk-canvas fixed inset-0 z-50 flex items-center justify-center cursor-pointer transition-opacity duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity] ${
         phase === 'expand' ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
-      style={{
-        background:
-          'radial-gradient(900px 600px at 50% 45%, rgba(255,255,255,0.94) 0%, rgba(232,234,238,0.98) 100%)',
-      }}
     >
-      {/* Act 1: Apple Logo + Cursive "nexus" Draw */}
+      {/* Act 1: Final NB+Blob Logo + Apple-Style Cursive "nexus" Draw */}
       {phase === 'drawing' && (
-        <div className="relative overflow-hidden rounded-[30px] px-11 py-8 flex flex-col items-center gap-4 border border-white bg-white/90 shadow-[0_20px_50px_-16px_rgba(17,19,23,0.14)]">
-          <span className="intro-specular-sweep" />
-
+        <div className="glass-card relative overflow-hidden rounded-[30px] px-11 py-8 flex flex-col items-center gap-4 shadow-[0_20px_48px_-16px_rgba(17,19,23,0.16)]">
           <div className="animate-glass-lens-in flex items-center justify-center">
-            <NexusLogo size={46} variant="crystal" />
+            <NexusLogo size={48} variant="crystal" />
           </div>
 
           <svg
@@ -147,9 +142,9 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
           >
             <defs>
               <linearGradient id="appleHelloInk" x1="0" y1="0" x2="252" y2="0" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stopColor="#141518" />
-                <stop offset="55%" stopColor="#1F2937" />
-                <stop offset="100%" stopColor="#0071A4" />
+                <stop offset="0%" stopColor={isDark ? '#E4E4E7' : '#141518'} />
+                <stop offset="55%" stopColor={isDark ? '#D4D4D8' : '#1F2937'} />
+                <stop offset="100%" stopColor={isDark ? '#E2B76B' : '#0071A4'} />
               </linearGradient>
             </defs>
 
@@ -172,11 +167,11 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
         </div>
       )}
 
-      {/* Act 2A: Luminous Horizon Light-Blade Slit Opening on Light Pearl */}
+      {/* Act 2A: Luminous Horizon Light-Blade Slit */}
       {phase === 'slit' && (
         <div className="relative w-[420px] max-w-[85vw] flex flex-col items-center">
           <div className="text-[12px] font-semibold tracking-wider uppercase text-ink-muted mb-2.5">
-            NEXUS OS
+            NexusBlob OS
           </div>
           <div className="relative w-full intro-horizon-wipe">
             <div className="horizon-light-blade" />
@@ -185,22 +180,21 @@ export const GlassIntroOverlay: React.FC<GlassIntroOverlayProps> = ({
         </div>
       )}
 
-      {/* Act 2B & Act 3: Frosted Pearl Glass Card Blooming From Slit -> Expanding Into Workspace */}
+      {/* Act 2B & Act 3: Glass Card Blooming -> Expanding Into Live Workspace */}
       {(phase === 'card' || phase === 'expand') && (
         <div
-          className={`rounded-[28px] w-[396px] max-w-[90vw] border border-white bg-white/88 shadow-[0_28px_70px_-16px_rgba(17,19,23,0.16),0_0_0_1px_rgba(56,189,248,0.18),inset_0_1px_0_rgba(255,255,255,0.98)] transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity] ${
-            phase === 'expand' ? 'scale-[1.72] opacity-0' : 'intro-card-bloom'
+          className={`glass-card rounded-[28px] w-[396px] max-w-[90vw] shadow-[0_24px_60px_-16px_rgba(17,19,23,0.18)] transition-[transform,opacity] duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity] ${
+            phase === 'expand' ? 'scale-[1.35] opacity-0' : 'intro-card-bloom'
           }`}
         >
           <div className="px-7 py-6 flex flex-col items-center justify-center gap-3.5 text-center relative overflow-hidden">
-            <span className="intro-specular-sweep" />
             <div className="flex items-center gap-2 px-3.5 py-1 rounded-full bg-obsidian text-white text-[11px] font-semibold">
-              <Sparkles className="w-3.5 h-3.5 text-sky-300" />
-              <span>NEXUS OS</span>
+              <Sparkles className={`w-3.5 h-3.5 ${isDark ? 'text-[#e2b76b]' : 'text-sky-300'}`} />
+              <span>NexusBlob OS</span>
             </div>
             <div className="text-[15px] font-semibold text-ink tracking-wide min-h-[22px]">
               {typedReady}
-              <span className="inline-block w-[2px] h-4 bg-sky-500 ml-1 align-middle" />
+              <span className={`inline-block w-[2px] h-4 ml-1 align-middle ${isDark ? 'bg-[#e2b76b]' : 'bg-sky-500'}`} />
             </div>
             <div className="text-[11px] text-ink-muted font-mono">
               Loading Today · Voice · Local Context

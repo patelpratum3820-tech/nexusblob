@@ -50,6 +50,7 @@ test('Light Spatial Glass UI components render cleanly', async () => {
   const { ResearchView } = await importTsxModule('src/components/research/ResearchView.tsx');
   const { VoiceStudioView } = await importTsxModule('src/components/voice/VoiceStudioView.tsx');
   const { ActionLogView } = await importTsxModule('src/components/actions/ActionLogView.tsx');
+  const { GlassIntroOverlay } = await importTsxModule('src/components/intro/GlassIntroOverlay.tsx');
 
   const islandHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(DynamicIsland, {}));
   assert.ok(islandHtml.includes('Ready'), 'Collapsed DynamicIsland should display Ready status');
@@ -135,12 +136,19 @@ test('Light Spatial Glass UI components render cleanly', async () => {
         hardware_tier_label: 'Balanced (16 GB RAM)',
         timestamp: 0,
       },
+      onChangeTheme: () => {},
       onExitApp: () => {},
     })
   );
   assert.ok(settingsHtml.includes('Configurable Safety Limits'), 'SettingsView should render Safety Limits');
+  assert.ok(settingsHtml.includes('Appearance'), 'SettingsView should render Appearance & Spatial Theme switcher');
   assert.ok(settingsHtml.includes('Local AI Speed Benchmarks'), 'SettingsView should mount AiBenchmarksAndRoutingCard');
   assert.ok(settingsHtml.includes('AI Task Assignment'), 'SettingsView should render AI Task Assignment');
+
+  const introHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(GlassIntroOverlay, { onComplete: () => {} })
+  );
+  assert.ok(introHtml.includes('aria-label="nexus"'), 'GlassIntroOverlay should render cursive nexus SVG draw');
 
   const researchHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(ResearchView, {}));
   assert.ok(researchHtml.includes('Permissioned Legal'), 'ResearchView should render header');
