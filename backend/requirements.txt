@@ -1,5 +1,6 @@
-# Pinned NexusBlob Backend Runtime Dependencies
+# Pinned NexusBlob Backend Runtime Dependencies (Verified 2026-12-21)
 anyio==4.12.1
+comtypes==1.4.17; sys_platform == "win32"
 cryptography==46.0.4
 fastapi==0.128.0
 httpx==0.28.1
@@ -7,8 +8,7 @@ numpy==2.5.4
 pillow==12.3.0
 pydantic==2.12.5
 python-multipart==0.0.22
+pywin32==312; sys_platform == "win32"
 qrcode==8.2
 starlette==0.50.0
 uvicorn==0.40.0
-comtypes==1.4.17; sys_platform == "win32"
-pywin32==312; sys_platform == "win32"
