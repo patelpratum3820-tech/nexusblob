@@ -237,6 +237,14 @@ APP_ALIASES: Dict[str, str] = {
     "terminal": "terminal",
     "windows terminal": "terminal",
     "wt": "terminal",
+    "spotify": "spotify",
+    "spotyfy": "spotify",
+    "spotify music": "spotify",
+    "whatsapp": "whatsapp",
+    "whats app": "whatsapp",
+    "discord": "discord",
+    "vlc": "vlc",
+    "vlc media player": "vlc",
 }
 
 ALLOWED_FOLDERS: Dict[str, Tuple[str, Path]] = {
