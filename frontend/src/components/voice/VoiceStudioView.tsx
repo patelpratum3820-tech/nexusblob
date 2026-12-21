@@ -78,6 +78,21 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     setStatusNote('Asking NexusBlob AI...');
     setIsAskingAi(true);
     try {
+      // Route explicit commands ("open youtube", "open spotify", "open chrome") through Level 2 Action Router first
+      try {
+        const routed = await api.actions.route(question, 'user_typed');
+        if (routed?.handled) {
+          const actionReply = String(routed.reply || 'Done.').trim();
+          setAiReply({ text: actionReply, model: 'Level 2 Action' });
+          setStatusNote(routed.mode === 'executed' ? 'Action executed — speaking...' : 'Action routed — speaking...');
+          await speakText(actionReply);
+          setStatusNote('Done.');
+          return;
+        }
+      } catch (_) {
+        // Fall through cleanly to normal AI voice chat if action router is unavailable
+      }
+
       const nextHistory = [...voiceTurns.slice(-8), { role: 'user' as const, content: question }];
       const res = await api.ai.chat(nextHistory);
       const replyText = String(res?.reply || res?.message || res?.content || '').trim();

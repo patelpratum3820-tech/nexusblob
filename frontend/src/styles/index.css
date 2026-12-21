@@ -184,6 +184,48 @@ html.dark .warm-briefing-card {
   color: var(--spatial-ink);
 }
 
+/* 120 FPS Smooth Theme Cross-Fade & Tactile Button/Nav Motion (GPU-composited; zero blur animation) */
+html,
+body,
+.vision-backdrop,
+.pearl-silk-canvas,
+.vision-glass,
+.spatial-shell,
+.vision-pill,
+.nexus-card,
+.glass-card,
+.glass-pill-light,
+.warm-briefing-card,
+.vision-field,
+.vision-composer,
+.glass-composer,
+.smoked-composer,
+.island-pill {
+  transition:
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button,
+[role="tab"],
+nav a {
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button:active:not(:disabled),
+[role="tab"]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
 /* Native <select> dropdown readability across Light and Dark Spatial Glass */
 select {
   color-scheme: light;

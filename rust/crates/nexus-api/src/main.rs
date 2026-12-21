@@ -27,7 +27,8 @@ async fn main() {
 
     let testing = std::env::var("NEXUS_TESTING").ok().as_deref() == Some("1");
     let token = std::env::var("NEXUS_SESSION_TOKEN").ok();
-    let state = AppState::new(port, token, testing);
+    let sidecar_addr = std::env::var("NEXUS_PYTHON_SIDECAR_ADDR").ok();
+    let state = AppState::with_sidecar(port, token, testing, sidecar_addr.clone());
     let shutdown_notify = state.shutdown_signal.clone();
 
     let app = build_router(state);
@@ -35,7 +36,12 @@ async fn main() {
         .parse()
         .expect("Valid loopback socket address");
 
-    println!("[nexus-api] NexusBlob Rust backend (Stage R1) listening on http://{addr}");
+    match sidecar_addr.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(sc) => println!(
+            "[nexus-api] NexusBlob Rust backend listening on http://{addr} (strangler-fig sidecar: {sc})"
+        ),
+        None => println!("[nexus-api] NexusBlob Rust backend listening on http://{addr}"),
+    }
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await

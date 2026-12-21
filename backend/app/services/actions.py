@@ -162,6 +162,40 @@ APP_ALLOWLIST: Dict[str, Dict[str, Any]] = {
         "which": ["wt.exe", "wt"],
         "apps_folder_id": "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
     },
+    "spotify": {
+        "display": "Spotify",
+        "reg_key": "Spotify.exe",
+        "candidates": [
+            str(Path.home() / "AppData" / "Roaming" / "Spotify" / "Spotify.exe"),
+            str(Path.home() / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "Spotify.exe"),
+        ],
+        "which": ["Spotify.exe", "spotify"],
+        "apps_folder_id": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+    },
+    "whatsapp": {
+        "display": "WhatsApp",
+        "reg_key": None,
+        "candidates": [],
+        "which": [],
+        "apps_folder_id": "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+    },
+    "discord": {
+        "display": "Discord",
+        "reg_key": "Discord.exe",
+        "candidates": [
+            str(Path.home() / "AppData" / "Local" / "Discord" / "Update.exe"),
+        ],
+        "which": ["Discord.exe", "discord"],
+    },
+    "vlc": {
+        "display": "VLC",
+        "reg_key": "vlc.exe",
+        "candidates": [
+            r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+            r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+        ],
+        "which": ["vlc.exe", "vlc"],
+    },
 }
 
 APP_ALIASES: Dict[str, str] = {

@@ -69,9 +69,101 @@ export class ProcessManager {
   ): Promise<boolean> {
     this.sessionToken = sessionToken;
     this.isShuttingDown = false;
+
+    const rustExe = path.join(baseDir, 'rust', 'target', 'release', 'nexus-api.exe');
+    const useRustPrimary =
+      (process.env.NEXUS_BACKEND_ENGINE || '').trim().toLowerCase() === 'rust' &&
+      fs.existsSync(rustExe);
+
+    if (useRustPrimary) {
+      const sidecarPort = await this.findAvailablePort(8766);
+      const sidecarOk = await this.spawnPythonBackend(baseDir, sidecarPort, sessionToken, pythonExecutable);
+      if (!sidecarOk) {
+        console.warn('[ProcessManager] Python sidecar failed to start; falling back cleanly.');
+      }
+      const primaryPort = await this.findAvailablePort(8765);
+      this.backendPort = primaryPort;
+      return this.spawnRustPrimary(baseDir, rustExe, primaryPort, sidecarPort, sessionToken);
+    }
+
     const chosenPort = await this.findAvailablePort(8765);
     this.backendPort = chosenPort;
-    const baseUrl = this.getBackendBaseUrl();
+    return this.spawnPythonBackend(baseDir, chosenPort, sessionToken, pythonExecutable);
+  }
+
+  private spawnRustPrimary(
+    baseDir: string,
+    rustExe: string,
+    chosenPort: number,
+    sidecarPort: number,
+    sessionToken: string
+  ): Promise<boolean> {
+    const baseUrl = `http://127.0.0.1:${chosenPort}`;
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      console.log(`[ProcessManager] Spawning Rust PRIMARY backend on ${baseUrl} (sidecar 127.0.0.1:${sidecarPort})`);
+      const proc = spawn(rustExe, [], {
+        cwd: baseDir,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          NEXUS_PORT: String(chosenPort),
+          NEXUS_DATA_DIR: path.join(baseDir, 'backend', 'data'),
+          NEXUS_PYTHON_SIDECAR_ADDR: `127.0.0.1:${sidecarPort}`,
+          ...(sessionToken ? { NEXUS_SESSION_TOKEN: sessionToken } : {}),
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      this.backendProcess = proc;
+      if (proc.pid) {
+        this.backendPid = proc.pid;
+        this.registerOwnedProcess(proc.pid);
+        console.log(`[ProcessManager] Rust backend PID ${proc.pid} registered as NEXUS-owned.`);
+      }
+      const healthInterval = setInterval(async () => {
+        if (settled || !proc.pid) {
+          clearInterval(healthInterval);
+          return;
+        }
+        try {
+          const res = await fetch(`${baseUrl}/api/system/health`);
+          if (res.ok) {
+            clearInterval(healthInterval);
+            settle(true);
+          }
+        } catch {}
+      }, 80);
+      proc.on('error', () => {
+        clearInterval(healthInterval);
+        settle(false);
+      });
+      proc.on('exit', () => {
+        clearInterval(healthInterval);
+        if (this.backendPid === proc.pid) {
+          this.backendPid = null;
+        }
+        if (proc.pid) this.unregisterOwnedProcess(proc.pid);
+        settle(false);
+      });
+      setTimeout(() => {
+        clearInterval(healthInterval);
+        settle(Boolean(proc.pid));
+      }, 4000);
+    });
+  }
+
+  private spawnPythonBackend(
+    baseDir: string,
+    chosenPort: number,
+    sessionToken: string = '',
+    pythonExecutable: string = 'python'
+  ): Promise<boolean> {
+    const baseUrl = `http://127.0.0.1:${chosenPort}`;
 
     return new Promise((resolve) => {
       const args = ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(chosenPort)];

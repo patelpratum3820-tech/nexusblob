@@ -9,6 +9,7 @@
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
 use axum::{
+    body::Body,
     extract::{Request, State},
     http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
@@ -16,6 +17,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use hyper_util::rt::TokioIo;
 use nexus_core::security::{
     allowed_hosts, constant_time_token_eq, generate_ephemeral_token, is_host_allowed,
     is_public_get_path, is_valid_shutdown_confirmation, ALLOWED_CORS_ORIGINS,
@@ -33,10 +35,20 @@ pub struct AppState {
     pub expected_token: Arc<String>,
     pub allowed_hosts: Arc<HashSet<String>>,
     pub shutdown_signal: Arc<Notify>,
+    pub sidecar_addr: Option<Arc<String>>,
 }
 
 impl AppState {
     pub fn new(port: u16, configured_token: Option<String>, testing_enabled: bool) -> Self {
+        Self::with_sidecar(port, configured_token, testing_enabled, None)
+    }
+
+    pub fn with_sidecar(
+        port: u16,
+        configured_token: Option<String>,
+        testing_enabled: bool,
+        sidecar_addr: Option<String>,
+    ) -> Self {
         let token = configured_token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
@@ -46,6 +58,10 @@ impl AppState {
             expected_token: Arc::new(token),
             allowed_hosts: Arc::new(hosts),
             shutdown_signal: Arc::new(Notify::new()),
+            sidecar_addr: sidecar_addr
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(Arc::new),
         }
     }
 }
@@ -201,6 +217,45 @@ async fn self_query(Json(req): Json<SelfQueryRequest>) -> Json<SelfQueryResponse
     Json(route_self_query(&req.message, "gemma3:1b", "ollama", &metrics))
 }
 
+async fn proxy_to_sidecar(State(state): State<AppState>, mut req: Request) -> Response {
+    let Some(sidecar_addr) = state.sidecar_addr.as_deref() else {
+        return json_error(StatusCode::NOT_FOUND, "Route not migrated to Rust backend.");
+    };
+
+    let stream = match tokio::net::TcpStream::connect(sidecar_addr).await {
+        Ok(s) => s,
+        Err(_) => {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                "Python sidecar unavailable for unmigrated route.",
+            );
+        }
+    };
+
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
+        Ok(pair) => pair,
+        Err(_) => {
+            return json_error(StatusCode::BAD_GATEWAY, "Sidecar handshake failed.");
+        }
+    };
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    if let Ok(host_val) = HeaderValue::from_str(sidecar_addr) {
+        req.headers_mut().insert(header::HOST, host_val);
+    }
+
+    match sender.send_request(req).await {
+        Ok(resp) => {
+            let (parts, body) = resp.into_parts();
+            Response::from_parts(parts, Body::new(body))
+        }
+        Err(_) => json_error(StatusCode::BAD_GATEWAY, "Sidecar request failed."),
+    }
+}
+
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
@@ -235,6 +290,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/system/self-query", post(self_query))
         .route("/api/resources/live", get(resources_live))
         .route("/api/system/shutdown", post(shutdown))
+        .fallback(proxy_to_sidecar)
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(
             state.clone(),
