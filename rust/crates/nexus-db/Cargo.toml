@@ -1,0 +1,8 @@
+[package]
+name = "nexus-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.33", features = ["bundled", "backup"] }

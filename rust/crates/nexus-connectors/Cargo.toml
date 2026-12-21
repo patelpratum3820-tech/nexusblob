@@ -1,0 +1,10 @@
+[package]
+name = "nexus-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-core = { path = "../nexus-core" }
+nexus-vault = { path = "../nexus-vault" }
+serde = { version = "1.0", features = ["derive"] }

@@ -1,0 +1,10 @@
+[package]
+name = "nexus-privacy-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-core = { path = "../nexus-core" }
+nexus-permissions = { path = "../nexus-permissions" }
+serde = { version = "1.0", features = ["derive"] }

@@ -78,3 +78,6 @@ backend/models/*.gguf
 *.dll
 *.dylib
 *.so
+
+# Rust build artifacts
+rust/target/

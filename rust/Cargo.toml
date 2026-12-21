@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nexus-core",
+    "crates/nexus-db",
+    "crates/nexus-resource",
+    "crates/nexus-vault",
+    "crates/nexus-permissions",
+    "crates/nexus-privacy-gateway",
+    "crates/nexus-providers",
+    "crates/nexus-workspace",
+    "crates/nexus-computer",
+    "crates/nexus-connectors",
+    "crates/nexus-voice",
+    "crates/nexus-api",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
