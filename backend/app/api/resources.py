@@ -15,6 +15,7 @@ class LimitUpdateRequest(BaseModel):
     max_cpu_percent: Optional[float] = None
     min_ram_gb: Optional[float] = None
     max_concurrent_tasks: Optional[int] = None
+    mute_resource_notifications: Optional[bool] = None
 
 
 @router.get("/metrics")
@@ -29,7 +30,13 @@ def get_limits():
         "max_cpu_percent": mgr.effective_max_cpu,
         "min_ram_gb": mgr.effective_min_ram,
         "max_concurrent_tasks": mgr.max_concurrent_tasks,
+        "mute_resource_notifications": getattr(mgr, "mute_resource_notifications", False),
         "active_workers": mgr.active_workers,
+        "ram_bounds": mgr.get_configurable_ram_bounds(),
+        "cpu_bounds": {
+            "min_cpu_percent": 40.0,
+            "max_cpu_percent": HARD_MAX_CPU_PERCENT,
+        },
         "hard_boundaries": {
             "max_cpu_percent": HARD_MAX_CPU_PERCENT,
             "min_ram_gb": HARD_MIN_AVAILABLE_RAM_GB
@@ -43,7 +50,8 @@ def update_limits(req: LimitUpdateRequest):
         updated = mgr.update_and_persist_limits(
             max_cpu_percent=req.max_cpu_percent,
             min_ram_gb=req.min_ram_gb,
-            max_concurrent_tasks=req.max_concurrent_tasks
+            max_concurrent_tasks=req.max_concurrent_tasks,
+            mute_resource_notifications=req.mute_resource_notifications,
         )
         return {"status": "updated", "limits": updated}
     except ValueError as e:

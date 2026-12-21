@@ -1,13 +1,52 @@
 {
-  "name": "nexus-desktop",
-  "version": "1.0.0",
-  "description": "NEXUS Desktop Shell with Process Supervisor & Dynamic Island",
+  "name": "nexusblob-desktop",
+  "version": "1.5.0",
+  "description": "NexusBlob Desktop Shell with Process Supervisor & MINI BLOB",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc",
     "test": "tsc && node --test tests/*.test.mjs",
     "launch": "electron .",
     "start": "tsc && electron ."
+  },
+  "build": {
+    "appId": "com.nexusblob.localai.os",
+    "productName": "NexusBlob",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "dist/**/*",
+      "assets/**/*",
+      "companion.html",
+      "companionRenderer.js",
+      "regionSelector.html",
+      "regionSelector.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend/dist"
+      },
+      {
+        "from": "../backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!data/**/*",
+          "!models/**/*.gguf",
+          "!**/__pycache__/**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "assets/nexus.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    }
   },
   "dependencies": {},
   "devDependencies": {

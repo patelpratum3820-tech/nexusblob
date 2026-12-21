@@ -47,6 +47,11 @@ TASK_DEFINITIONS: List[Dict[str, str]] = [
         "label": "Deep Reasoning & Architecture",
         "criteria": "Prioritizes reasoning/JSON capability within verified RAM headroom.",
     },
+    {
+        "task": "vision",
+        "label": "Vision & Screen Analysis",
+        "criteria": "Selects verified multimodal vision-language models for screen captures within memory headroom.",
+    },
 ]
 
 _BENCHMARK_PROMPT = "Write a concise two-sentence technical summary of what a local SQLite database index does."
@@ -134,7 +139,11 @@ def _spec_for_catalog_entry(entry: Dict[str, Any]):
     tag = entry.get("name", "")
     if tag in MODEL_REGISTRY:
         return MODEL_REGISTRY[tag]
-    return build_custom_model_spec(tag, size_gb=entry.get("size_gb"))
+    return build_custom_model_spec(
+        tag,
+        size_gb=entry.get("size_gb"),
+        show_capabilities=entry.get("show_capabilities"),
+    )
 
 
 def _score_model_for_task(
@@ -189,32 +198,50 @@ def _score_model_for_task(
         else:
             score += 20.0
 
-        # Prefer mid-to-large parameter tiers for deep reasoning when admitted
+        # Heavy confirmation-gated models stay strictly opt-in on explicit request unless workstation admitted
+        if spec.requires_confirmation:
+            score -= 85.0
         if 1.8 <= size_gb <= 3.6:
             score += 30.0
         elif size_gb > 3.6:
-            score += 40.0 if (allows_heavy_auto and admitted) else -30.0
+            score += 30.0 if (allows_heavy_auto and admitted) else -40.0
+
+    elif task == "vision":
+        has_vision = bool(entry.get("supports_vision") or spec.supports_vision or ("vision" in caps))
+        if has_vision:
+            score += 140.0
+            specialty_tag = "verified vision-language model"
+        else:
+            score -= 250.0
+            specialty_tag = "text-only (no vision support)"
+        if is_heavy and not (allows_heavy_auto and admitted):
+            score -= 40.0
 
     elif task == "quick_chat":
-        if "ultra_light" in caps or "fast_chat" in caps or size_gb <= 1.2:
-            score += 115.0
+        if "ultra_light" in caps or size_gb <= 0.6:
+            score += 130.0
+            specialty_tag = "ultra-light router/chat"
+        elif "fast_chat" in caps or size_gb <= 1.2:
+            score += 105.0
             specialty_tag = "low-latency chat"
         elif size_gb <= 1.8:
-            score += 65.0
-        if is_heavy:
-            score -= 80.0
+            score += 55.0
+        if is_heavy or spec.supports_vision:
+            score -= 90.0
 
     else:  # general_chat
         if "general_chat" in caps or spec.tag == DEFAULT_CHAT_MODEL:
-            score += 105.0
-            specialty_tag = "general assistant"
+            score += 125.0
+            specialty_tag = "general assistant (default)"
         elif "fast_chat" in caps:
-            score += 90.0
+            score += 85.0
             specialty_tag = "fast assistant"
         elif "coding" in caps:
-            score += 40.0
-        if is_heavy:
-            score -= 55.0
+            score += 30.0
+        if size_gb >= 1.5 or is_heavy:
+            score -= 45.0
+        if (spec.supports_vision or entry.get("supports_vision")) and "general_chat" not in caps:
+            score -= 40.0
 
     # Admission gate penalty so unrunnable models never win automatically
     if admitted:
@@ -279,6 +306,8 @@ def compute_auto_task_assignments(
         for entry in usable:
             tag = entry["name"]
             spec = _spec_for_catalog_entry(entry)
+            if task_key == "vision" and not (entry.get("supports_vision") or spec.supports_vision):
+                continue
             admitted, _ = rm.check_inference_admission(min_ram_override_gb=spec.min_ram_gb)
             sc, rsn = _score_model_for_task(
                 task_key,
@@ -289,6 +318,15 @@ def compute_auto_task_assignments(
             )
             # Tag tiebreak guarantees strict determinism
             scored.append((sc, tag, rsn))
+
+        if not scored:
+            assignments[task_key] = ""
+            reasons[task_key] = (
+                "No local vision model installed yet. Install a compatible vision model in Setup & Hardware."
+                if task_key == "vision"
+                else "No compatible local model installed."
+            )
+            continue
 
         scored.sort(key=lambda item: (-item[0], item[1]))
         best_score, best_tag, best_reason = scored[0]

@@ -3,12 +3,34 @@ System lifecycle endpoints.
 Provides health check, application state reporting, and graceful shutdown.
 """
 from fastapi import APIRouter
+from pydantic import BaseModel
 import os
 import signal
 import asyncio
-from app.api.ai_provider import factory, provider
+from app.api.ai_provider import factory, provider, resource_mgr
+from app.services.self_knowledge import route_self_knowledge
 
 router = APIRouter(prefix="/api/system", tags=["System"])
+
+
+class SelfQueryRequest(BaseModel):
+    message: str
+    input_source: str = "unknown"
+
+
+@router.post("/self-query")
+async def self_knowledge_query(req: SelfQueryRequest):
+    """
+    Answer questions about NEXUS's live engine, models, RAM/CPU, limits, or action logs
+    from verified backend state (deterministic Stage A + optional Stage B JSON fallback).
+    """
+    return await route_self_knowledge(
+        message=req.message,
+        input_source=req.input_source,
+        factory=factory,
+        provider=provider,
+        resource_mgr=resource_mgr,
+    )
 
 
 @router.get("/health")
@@ -16,7 +38,7 @@ def health_check():
     return {
         "status": "healthy",
         "service": "NEXUS Core Backend",
-        "version": "1.0.0-phase1",
+        "version": "1.5.0",
     }
 
 

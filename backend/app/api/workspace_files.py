@@ -5,9 +5,15 @@ binary rejection, and size caps. Never writes, executes, or scans outside the pi
 """
 import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+
+from app.services.ai.factory import AIProviderFactory
+from app.services.coding_helper import (
+    index_project_symbols,
+    parse_and_explain_clipboard_error,
+)
 
 router = APIRouter(prefix="/api/workspace", tags=["WorkspaceReadOnly"])
 
@@ -69,6 +75,19 @@ class WorkspaceIntelligenceRequest(BaseModel):
     root_path: str
     query: str = ""
     max_matches: int = 8
+
+
+class WorkspaceSymbolsRequest(BaseModel):
+    root_path: str
+    query: str = ""
+    limit: int = 80
+
+
+class ClipboardExplainRequest(BaseModel):
+    text: str
+    root_path: Optional[str] = None
+    use_ai: bool = False
+    input_source: str = "unknown"
 
 
 _STACK_MANIFESTS = {
@@ -147,6 +166,7 @@ def project_intelligence(req: WorkspaceIntelligenceRequest) -> Dict[str, Any]:
                         if len(matches) >= cap_matches:
                             break
 
+    sym_data = index_project_symbols(root, query=req.query, limit=30)
     return {
         "root_path": str(root),
         "folder_name": root.name,
@@ -157,8 +177,63 @@ def project_intelligence(req: WorkspaceIntelligenceRequest) -> Dict[str, Any]:
         "readme_preview": readme_preview,
         "query": req.query.strip(),
         "matches": matches,
+        "symbols": sym_data.get("symbols", []),
         "read_only": True,
     }
+
+
+@router.post("/symbols")
+def locate_project_symbols(req: WorkspaceSymbolsRequest) -> Dict[str, Any]:
+    """Read-only index of functions, classes, and exported symbols inside the user-picked folder."""
+    root = _validate_root(req.root_path)
+    return index_project_symbols(root, query=req.query, limit=req.limit)
+
+
+@router.post("/explain-clipboard")
+async def explain_clipboard_error(req: ClipboardExplainRequest) -> Dict[str, Any]:
+    """
+    Parse and explain a pasted error/stack trace from the clipboard cleanly, scrubbing secrets
+    and matching referenced files strictly inside an optional picked project folder (read-only).
+    """
+    if req.input_source != "user_typed":
+        raise HTTPException(
+            status_code=400,
+            detail="Clipboard error explanation requires explicit user action inside NEXUS.",
+        )
+    root = _validate_root(req.root_path) if (req.root_path and req.root_path.strip()) else None
+    try:
+        diagnosis = parse_and_explain_clipboard_error(req.text, root=root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    ai_explanation: Optional[str] = None
+    if req.use_ai:
+        factory = AIProviderFactory.get_instance()
+        provider = await factory.get_active_provider()
+        if not factory.coordinator.is_locked:
+            loc_ctx = "\n".join(
+                f"{loc['path']}:{loc['line']}\n{loc['snippet']}"
+                for loc in diagnosis.get("locations", [])[:2]
+                if loc.get("snippet")
+            )
+            prompt = (
+                "Explain this error concisely in plain English and state the exact likely cause & fix:\n"
+                f"{diagnosis['scrubbed_text'][:1200]}"
+            )
+            if loc_ctx:
+                prompt += f"\n\nMatched source context:\n{loc_ctx[:1000]}"
+            try:
+                res = await provider.generate_response(
+                    messages=[{"role": "user", "content": prompt}],
+                    model_name="qwen2.5-coder:1.5b",
+                    max_tokens=220,
+                )
+                ai_explanation = (res.get("reply") or "").strip() or None
+            except Exception:
+                ai_explanation = None
+
+    diagnosis["ai_explanation"] = ai_explanation
+    return diagnosis
 
 
 @router.post("/tree")

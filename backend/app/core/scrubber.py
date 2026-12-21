@@ -62,3 +62,13 @@ def assert_no_secrets(*fields: Optional[str]) -> None:
         category = scan_for_secret(field)
         if category is not None:
             raise SecretDetectedError(category)
+
+
+def redact_secrets(text: Optional[str]) -> str:
+    """Redact recognizable secret patterns from log/timeline strings without storing raw credentials."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    for category, pattern in _SECRET_RULES:
+        cleaned = pattern.sub(f"[REDACTED:{category}]", cleaned)
+    return cleaned

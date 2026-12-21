@@ -293,23 +293,16 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         return False
 
     async def detect_hardware(self) -> Dict[str, Any]:
+        from app.services.ai.setup import build_provider_hardware_payload
+
         avail = await self.is_available()
-        return {
-            "has_nvidia_gpu": False,
-            "gpu_name": "Intel(R) UHD Graphics (Integrated)",
-            "vram_gb": 0.0,
-            "cpu_arch": "x86_64",
-            "cpu_cores": 6,
-            "cpu_threads": 8,
-            "recommended_execution_device": "CPU (AVX2-optimized)",
-            "safe_max_model_param_b": "3B",
-            "concurrency_policy": "Single chat model residence only (Never concurrent)",
-            "embedded_available": avail,
-            "embedded_binary": str(self.binary_path) if self.binary_path.is_file() else None,
-            "embedded_endpoint": self.base_url,
-            "provider_type": "embedded",
-            "phase": "embedded-standalone",
-        }
+        return build_provider_hardware_payload(
+            embedded_available=avail,
+            embedded_binary=str(self.binary_path) if self.binary_path.is_file() else None,
+            embedded_endpoint=self.base_url,
+            provider_type="embedded",
+            phase="embedded-standalone",
+        )
 
     async def list_models(self) -> List[Dict[str, Any]]:
         if not self.binary_path.is_file():
@@ -679,12 +672,17 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         try:
             await self._ensure_model_running(target_model)
             prepared = inject_system_prompt(messages, spec)
+            stream_max_tokens = (
+                768
+                if spec.role in ("coding_assistant", "restricted_coding", "restricted_reasoning")
+                else 512
+            )
             payload = {
                 "model": target_model,
                 "messages": prepared,
                 "stream": True,
                 "temperature": 0.7,
-                "max_tokens": 256 if spec.role == "coding_assistant" else 128,
+                "max_tokens": stream_max_tokens,
             }
 
             async with httpx.AsyncClient(
@@ -698,6 +696,7 @@ class EmbeddedLlamaProvider(BaseAIProvider):
 
                         self._selected_model = target_model
                         emitted_tokens = 0
+                        hit_token_limit = False
                         start_t = time.monotonic()
 
                         async for line in response.aiter_lines():
@@ -718,6 +717,7 @@ class EmbeddedLlamaProvider(BaseAIProvider):
                                     "eval_count": emitted_tokens,
                                     "eval_duration_ms": round(elapsed_ms, 1),
                                     "tokens_per_second": tps,
+                                    "truncated": hit_token_limit,
                                 }
                                 return
 
@@ -727,6 +727,8 @@ class EmbeddedLlamaProvider(BaseAIProvider):
                                 continue
 
                             choices = chunk.get("choices") or []
+                            if choices and choices[0].get("finish_reason") == "length":
+                                hit_token_limit = True
                             delta = choices[0].get("delta", {}).get("content", "") if choices else ""
                             if delta:
                                 emitted_tokens += 1

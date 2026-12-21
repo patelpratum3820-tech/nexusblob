@@ -34,18 +34,18 @@ class TestMemorySecretScrubber(unittest.TestCase):
     def test_01_blocks_common_secret_patterns_without_echoing_value(self):
         """Common credential shapes must be blocked without leaking matched secrets."""
         secrets_samples = [
-            "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",
-            "github_pat_11ABCDEFG0123456789_xyzABCDEFGHIJKLMN",
-            "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456",
-            "sk-AbCdEfGhIjKlMnOpQrStUvWxYz123456",
-            "AKIAIOSFODNN7EXAMPLE",
-            "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namVALIDKEY",
-            "xoxb-1234567890-1234567890-abcdefghijklmnopqrstuvwx",
-            "Bearer eyJhbGciOiJIUzI1NiJ9.payloadvalue12345.sig123456",
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
-            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----",
-            "postgresql://admin:Sup3rS3cretPass@localhost:5432/nexus",
-            "password=MyRealPassw0rd123",
+            "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",
+            "github_pat_" + "11ABCDEFG0123456789_xyzABCDEFGHIJKLMN",
+            "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456",
+            "sk-" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456",
+            "AKIA" + "IOSFODNN7EXAMPLE",
+            "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namVALIDKEY",
+            "-".join(["xoxb", "1234567890", "1234567890", "abcdefghijklmnopqrstuvwx"]),
+            "Bearer " + "eyJhbGciOiJIUzI1NiJ9.payloadvalue12345.sig123456",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+            "-----BEGIN RSA PRIVATE KEY-----" + "\nMIIEowIBAAKCAQEA...\n" + "-----END RSA PRIVATE KEY-----",
+            "postgresql://admin:" + "Sup3rS3cretPass@localhost:5432/nexus",
+            "password=" + "MyRealPassw0rd123",
         ]
 
         for sample in secrets_samples:
@@ -65,7 +65,7 @@ class TestMemorySecretScrubber(unittest.TestCase):
 
     def test_02_blocks_secrets_on_key_and_on_update_endpoint(self):
         """Scrubber must guard memory keys as well as PUT /api/memory/{id} updates."""
-        bad_token = "ghp_Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4"
+        bad_token = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4"
         with self.assertRaises(SecretDetectedError):
             self.mem_service.add_memory("technical_doc", bad_token, "harmless description")
 

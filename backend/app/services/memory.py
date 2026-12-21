@@ -341,4 +341,7 @@ class MemoryService:
             deleted = cursor.rowcount > 0
         if deleted:
             delete_embedding("memory", memory_id)
+            from app.services.timeline import mark_timeline_undone
+
+            mark_timeline_undone("memory_create", memory_id)
         return deleted

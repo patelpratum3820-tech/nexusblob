@@ -1,6 +1,6 @@
 {
-  "name": "nexus-workspace",
-  "version": "1.0.0",
+  "name": "nexusblob-workspace",
+  "version": "1.5.0",
   "private": true,
   "scripts": {
     "backend:test": "python -m unittest discover -s backend/tests -p \"test_*.py\"",

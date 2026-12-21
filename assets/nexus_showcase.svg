@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="100%" height="100%">
+  <defs>
+    <!-- Studio Backdrop: Obsidian Slate with subtle icy-blue glow (ZERO purple) -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0E14"/>
+      <stop offset="50%" stop-color="#101620"/>
+      <stop offset="100%" stop-color="#090C10"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="22%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="84%" cy="28%" r="36%">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Pearl-White Spatial Glass Main Window -->
+    <linearGradient id="winBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F1F4F8"/>
+      <stop offset="55%" stop-color="#E5EBF2"/>
+      <stop offset="100%" stop-color="#DCE4EE"/>
+    </linearGradient>
+
+    <!-- Floating MINI BLOB Card -->
+    <linearGradient id="blobCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#181E29" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0E1219" stop-opacity="0.98"/>
+    </linearGradient>
+
+    <!-- NB Logo & Orb Gradients -->
+    <linearGradient id="tileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#272D38"/>
+      <stop offset="100%" stop-color="#0B0D12"/>
+    </linearGradient>
+    <radialGradient id="orbCyan" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="38%" stop-color="#7DD3FC"/>
+      <stop offset="76%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </radialGradient>
+    <radialGradient id="orbBody" cx="32%" cy="24%" r="74%">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="52%" stop-color="#141923"/>
+      <stop offset="100%" stop-color="#090C12"/>
+    </radialGradient>
+
+    <filter id="softShadow" x="-12%" y="-12%" width="128%" height="132%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="cardShadow" x="-20%" y="-20%" width="145%" height="155%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.58"/>
+    </filter>
+  </defs>
+
+  <!-- Studio Canvas -->
+  <rect width="1280" height="720" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="720" rx="24" fill="url(#glowLeft)"/>
+  <rect width="1280" height="720" rx="24" fill="url(#glowRight)"/>
+
+  <!-- Subtle Studio Grid -->
+  <g stroke="#CBD5E1" stroke-width="1" opacity="0.03">
+    <line x1="0" y1="120" x2="1280" y2="120"/>
+    <line x1="0" y1="240" x2="1280" y2="240"/>
+    <line x1="0" y1="360" x2="1280" y2="360"/>
+    <line x1="0" y1="480" x2="1280" y2="480"/>
+    <line x1="0" y1="600" x2="1280" y2="600"/>
+    <line x1="256" y1="0" x2="256" y2="720"/>
+    <line x1="512" y1="0" x2="512" y2="720"/>
+    <line x1="768" y1="0" x2="768" y2="720"/>
+    <line x1="1024" y1="0" x2="1024" y2="720"/>
+  </g>
+
+  <!-- Main NexusBlob Spatial Glass Window -->
+  <g transform="translate(64, 72)" filter="url(#softShadow)">
+    <rect width="980" height="584" rx="26" fill="url(#winBg)" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="1.5"/>
+
+    <!-- Top Floating Pill Header -->
+    <g transform="translate(22, 18)">
+      <!-- Left Brand & Model Pill -->
+      <rect x="0" y="0" width="278" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.82" stroke="#CBD5E1" stroke-width="1"/>
+      <!-- Mini NB Logo -->
+      <g transform="translate(10, 8) scale(0.055)">
+        <rect x="0" y="0" width="512" height="512" rx="120" fill="url(#tileBg)"/>
+        <g fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M128 360 V168 L266 352 V168"/>
+          <path d="M266 266 H334 A46 46 0 0 1 334 358 H266"/>
+        </g>
+        <circle cx="332" cy="196" r="44" fill="url(#orbCyan)"/>
+      </g>
+      <text x="48" y="27" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="700" fill="#141518">NexusBlob</text>
+      <circle cx="132" cy="22" r="4" fill="#10B981"/>
+      <text x="142" y="26" font-family="ui-monospace, Consolas, monospace" font-size="11.5" fill="#334155">gemma3:1b</text>
+      <rect x="218" y="9" width="50" height="26" rx="13" fill="#141518"/>
+      <text x="243" y="26" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">Auto</text>
+
+      <!-- Center Nav Pills -->
+      <g transform="translate(302, 0)">
+        <rect width="332" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.82" stroke="#CBD5E1" stroke-width="1"/>
+        <text x="36" y="27" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="500" fill="#475569">Today</text>
+        <rect x="68" y="6" width="58" height="32" rx="16" fill="#141518"/>
+        <text x="97" y="26" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#FFFFFF">Chat</text>
+        <text x="156" y="27" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="500" fill="#475569">Voice</text>
+        <text x="218" y="27" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="500" fill="#475569">Projects</text>
+        <text x="286" y="27" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="500" fill="#475569">Settings</text>
+      </g>
+
+      <!-- Right Telemetry Pill -->
+      <g transform="translate(658, 0)">
+        <rect width="278" height="44" rx="22" fill="#FFFFFF" fill-opacity="0.82" stroke="#CBD5E1" stroke-width="1"/>
+        <text x="18" y="26" font-family="ui-monospace, Consolas, monospace" font-size="11.5" font-weight="600" fill="#059669">Normal</text>
+        <text x="74" y="26" font-family="ui-monospace, Consolas, monospace" font-size="11.5" fill="#475569">CPU 11% · 6.4 GB free</text>
+        <rect x="224" y="9" width="44" height="26" rx="13" fill="#0EA5E9" fill-opacity="0.14" stroke="#38BDF8" stroke-opacity="0.45"/>
+        <text x="246" y="26" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11" font-weight="600" fill="#0071A4">Mini</text>
+      </g>
+    </g>
+
+    <!-- Left Sidebar Glass Panel -->
+    <g transform="translate(22, 80)">
+      <rect width="224" height="482" rx="22" fill="#FFFFFF" fill-opacity="0.72" stroke="#CBD5E1" stroke-width="1"/>
+      <rect x="16" y="18" width="192" height="38" rx="19" fill="#141518"/>
+      <text x="112" y="42" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#FFFFFF">+ New Chat</text>
+
+      <rect x="16" y="68" width="192" height="34" rx="17" fill="#E9EEF5"/>
+      <text x="34" y="89" font-family="-apple-system, sans-serif" font-size="11.5" fill="#64748B">Search chats...</text>
+
+      <text x="18" y="128" font-family="-apple-system, sans-serif" font-size="10" font-weight="700" fill="#64748B" letter-spacing="0.8">RECENT</text>
+      <rect x="14" y="138" width="196" height="34" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="0.8"/>
+      <text x="26" y="159" font-family="-apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#141518">Explain visible screen</text>
+      <text x="26" y="196" font-family="-apple-system, sans-serif" font-size="11.5" fill="#475569">Open YouTube in Chrome</text>
+      <text x="26" y="228" font-family="-apple-system, sans-serif" font-size="11.5" fill="#475569">Voice Studio quick note</text>
+
+      <line x1="18" y1="262" x2="206" y2="262" stroke="#CBD5E1" stroke-width="1"/>
+      <text x="26" y="294" font-family="-apple-system, sans-serif" font-size="12" fill="#475569">Today Overview</text>
+      <rect x="14" y="308" width="196" height="34" rx="17" fill="#141518"/>
+      <text x="28" y="329" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#FFFFFF">Chat &amp; Revisions</text>
+      <text x="26" y="366" font-family="-apple-system, sans-serif" font-size="12" fill="#475569">Voice Studio</text>
+      <text x="26" y="398" font-family="-apple-system, sans-serif" font-size="12" fill="#475569">Projects &amp; Files</text>
+      <text x="26" y="430" font-family="-apple-system, sans-serif" font-size="12" fill="#475569">Actions &amp; Routines</text>
+      <text x="26" y="462" font-family="-apple-system, sans-serif" font-size="12" fill="#475569">Settings</text>
+    </g>
+
+    <!-- Main Chat Canvas -->
+    <g transform="translate(262, 80)">
+      <rect width="696" height="482" rx="22" fill="#FFFFFF" fill-opacity="0.62" stroke="#CBD5E1" stroke-width="1"/>
+
+      <!-- User Prompt Bubble -->
+      <rect x="448" y="38" width="212" height="42" rx="21" fill="#141518"/>
+      <text x="554" y="64" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#FFFFFF">What is on my screen?</text>
+
+      <!-- Assistant Vision Card -->
+      <rect x="34" y="102" width="540" height="142" rx="20" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+      <circle cx="62" cy="130" r="11" fill="url(#tileBg)"/>
+      <circle cx="65" cy="127" r="3.5" fill="url(#orbCyan)"/>
+      <text x="82" y="134" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#141518">NexusBlob</text>
+      <text x="152" y="134" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#0071A4">moondream:latest · Local Vision</text>
+      <text x="54" y="168" font-family="-apple-system, sans-serif" font-size="13" fill="#1E293B">You have File Explorer open to E:\blob ai showing</text>
+      <text x="54" y="190" font-family="-apple-system, sans-serif" font-size="13" fill="#1E293B">your backend, desktop, frontend, and assets folders.</text>
+      <rect x="54" y="206" width="66" height="24" rx="12" fill="#E9EEF5"/>
+      <text x="87" y="222" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#334155">Speak</text>
+      <rect x="128" y="206" width="58" height="24" rx="12" fill="#E9EEF5"/>
+      <text x="157" y="222" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#334155">Copy</text>
+
+      <!-- Attached Screen Context Pill -->
+      <rect x="86" y="346" width="524" height="48" rx="18" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1.2"/>
+      <circle cx="114" cy="370" r="8" fill="#0EA5E9" fill-opacity="0.18"/>
+      <circle cx="114" cy="370" r="3.5" fill="#0071A4"/>
+      <text x="132" y="366" font-family="-apple-system, sans-serif" font-size="11.5" font-weight="700" fill="#141518">Screen Context: Primary Display (1920×1080)</text>
+      <text x="132" y="382" font-family="-apple-system, sans-serif" font-size="10.5" fill="#64748B">Confirmed in local RAM · Follow-up questions use this capture</text>
+      <rect x="526" y="357" width="70" height="26" rx="13" fill="#E9EEF5"/>
+      <text x="561" y="374" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#334155">Clear</text>
+
+      <!-- Bottom Floating Dark Composer -->
+      <rect x="86" y="408" width="524" height="50" rx="25" fill="#141518"/>
+      <text x="122" y="438" font-family="-apple-system, sans-serif" font-size="12.5" fill="#94A3B8">Ask NexusBlob anything... (Alt+Shift+V for Voice)</text>
+      <circle cx="582" cy="433" r="16" fill="#0EA5E9"/>
+      <path d="M582 439 V427 M577 432 L582 427 L587 432" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+  </g>
+
+  <!-- Floating Dark-Glass MINI BLOB Companion (Upper Right) -->
+  <g transform="translate(888, 122)" filter="url(#cardShadow)">
+    <rect width="328" height="222" rx="24" fill="url(#blobCard)" stroke="#38BDF8" stroke-opacity="0.38" stroke-width="1.4"/>
+    <text x="20" y="28" font-family="ui-monospace, Consolas, monospace" font-size="10" font-weight="700" fill="#7DD3FC" letter-spacing="1.4">MINI BLOB COMPANION</text>
+
+    <!-- Floating Orb with Glowing Icy-Blue Eyes -->
+    <g transform="translate(20, 44)">
+      <circle cx="38" cy="38" r="34" fill="url(#orbBody)" stroke="#38BDF8" stroke-opacity="0.6" stroke-width="2"/>
+      <rect x="25" y="28" width="8" height="16" rx="4" fill="#E0F2FE"/>
+      <rect x="43" y="28" width="8" height="16" rx="4" fill="#E0F2FE"/>
+    </g>
+
+    <!-- Compact Cyan Acoustic Waveform -->
+    <g transform="translate(114, 62)" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round">
+      <line x1="0" y1="20" x2="0" y2="20"/>
+      <line x1="12" y1="12" x2="12" y2="28"/>
+      <line x1="24" y1="4" x2="24" y2="36"/>
+      <line x1="36" y1="14" x2="36" y2="26"/>
+      <line x1="48" y1="2" x2="48" y2="38"/>
+      <line x1="60" y1="10" x2="60" y2="30"/>
+      <line x1="72" y1="16" x2="72" y2="24"/>
+      <line x1="84" y1="8" x2="84" y2="32"/>
+      <line x1="96" y1="15" x2="96" y2="25"/>
+      <line x1="108" y1="18" x2="108" y2="22"/>
+    </g>
+
+    <!-- Quick Command Input -->
+    <rect x="20" y="132" width="222" height="36" rx="12" fill="#0B0E14" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="1"/>
+    <text x="34" y="154" font-family="ui-monospace, Consolas, monospace" font-size="11.5" fill="#E2E8F0">open youtube</text>
+    <rect x="250" y="132" width="58" height="36" rx="12" fill="#0EA5E9"/>
+    <text x="279" y="154" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">Go</text>
+
+    <!-- Quick Actions Row -->
+    <rect x="20" y="178" width="138" height="28" rx="10" fill="#FFFFFF" fill-opacity="0.07" stroke="#38BDF8" stroke-opacity="0.2"/>
+    <text x="89" y="196" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#BAE6FD">Quick See Screen</text>
+    <rect x="166" y="178" width="142" height="28" rx="10" fill="#FFFFFF" fill-opacity="0.07" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="237" y="196" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#E2E8F0">Ask AI &amp; Speak</text>
+  </g>
+</svg>

@@ -34,22 +34,30 @@ __pycache__/
 htmlcov/
 *.spec
 
-# Database Files, WAL, and Local Storage
-backend/data/*.db
-backend/data/*.db-wal
-backend/data/*.db-shm
-backend/data/backups/
+# Database Files, WAL, Backups, and Local Storage
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.bak*
+*.db.backup*
+*.sqlite
+*.sqlite3
+backend/data/
+backups/
 **/backups/
 *.bak
-*.db.bak*
-*.sqlite3
 
-# Logs & Runtime Dumps
+# Logs, Archives & Temporary Artifacts
 *.log
+*.zip
+=
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+NEXUS_Benchmark/results/
+NEXUS_Benchmark/reports/
 
 # Operating System & IDE Artifacts
 .DS_Store
@@ -61,10 +69,11 @@ ehthumbs.db
 *.swp
 *.swo
 
-# Ollama Local Binaries & Model Runner Executables
+# Ollama Local Binaries & Model Weights
 olama/
 backend/models/*.gguf
 *.gguf
+*.bin
 *.exe
 *.dll
 *.dylib

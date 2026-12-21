@@ -13,6 +13,8 @@ export type ApprovalScope = 'once' | 'session' | 'always';
 
 export type OwlMood = 'calm' | 'focused' | 'happy' | 'caring' | 'alert' | 'listening';
 
+export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'happy';
+
 export interface ScheduleBlock {
   id: string;
   time: string;
@@ -108,6 +110,73 @@ export interface TaskAssignmentsResponse {
   models?: AIModelCatalogItem[];
 }
 
+export interface SetupCatalogModelItem {
+  tag: string;
+  display_name: string;
+  size_gb: number;
+  min_ram_gb: number;
+  recommended_system_ram_gb: number;
+  role: string;
+  role_label: string;
+  license: string;
+  license_summary: string;
+  default_benchmark_tps: number;
+  is_chat_allowed: boolean;
+  requires_confirmation: boolean;
+  capabilities: string[];
+  fit_status: 'compatible' | 'limited' | 'not_recommended' | 'recommended' | 'optional' | 'heavy_restricted' | 'insufficient_resources';
+  fit_label: string;
+  fit_reason: string;
+  fits_hardware: boolean;
+  version_compatible?: boolean;
+  min_ollama_version?: string | null;
+  quantization?: string;
+  runtime_num_ctx?: number;
+  estimated_runtime_gb?: number;
+  supports_vision?: boolean;
+  vision_verification_status?: string;
+  language_support?: string;
+  limitations?: string;
+  license_provenance_status?: string;
+  commercial_use_allowed?: boolean;
+  installed_digest?: string | null;
+  is_installed: boolean;
+  installed_size_gb?: number | null;
+  measured_tokens_per_second?: number | null;
+  benchmarked_at?: string | null;
+}
+
+export interface HardwareSetupStatusResponse {
+  catalog_version: string;
+  catalog_source: string;
+  host: {
+    os_version: string;
+    cpu_arch: string;
+    cpu_name: string;
+    cpu_threads: number;
+    gpu_name: string;
+    gpu_type?: 'dedicated' | 'integrated' | 'unknown';
+    vram_dedicated_gb?: number | null;
+    shared_gpu_memory_gb?: number | null;
+    gpu_acceleration_available?: boolean | null;
+    detection_confidence?: 'high' | 'medium' | 'low';
+    has_dedicated_gpu: boolean;
+    ram_total_gb: number | null;
+    ram_available_gb: number | null;
+    disk_drive: string;
+    disk_free_gb?: number | null;
+    disk_total_gb?: number | null;
+    hardware_tier: string;
+    hardware_tier_label: string;
+  };
+  ollama_available: boolean;
+  ollama_version?: string | null;
+  installed_chat_count: number;
+  setup_dismissed: boolean;
+  needs_first_run_setup: boolean;
+  models: SetupCatalogModelItem[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -116,6 +185,241 @@ export interface Project {
   spec?: ProjectSpecification;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface ProjectAdvisorQuestion {
+  id: string;
+  question: string;
+  why_it_matters: string;
+  suggested_answers: string[];
+}
+
+export interface ProjectAdvisorOption {
+  id: string;
+  name: string;
+  tagline: string;
+  stack: string[];
+  best_for: string;
+  effort: 'Low' | 'Medium' | 'High' | string;
+  cost: string;
+  pros: string[];
+  cons: string[];
+}
+
+export interface ProjectAdvisorResponse {
+  mode: string;
+  model_used: string;
+  idea: string;
+  answers: Record<string, string>;
+  project_summary: string;
+  clarifying_questions: ProjectAdvisorQuestion[];
+  options: ProjectAdvisorOption[];
+  recommendation: {
+    winner_option_id: string;
+    winner_name: string;
+    verdict: string;
+    why_better: string;
+    when_to_pick_alternatives: string;
+  };
+  step_by_step_plan: Array<{
+    step: number;
+    title: string;
+    details: string;
+  }>;
+  follow_up_answer?: string | null;
+}
+
+export interface ActivityTimelineItem {
+  id: number;
+  event_type: string;
+  action: string;
+  target: string;
+  result: string;
+  undoable: boolean;
+  undo_label: 'Undoable' | "Can't undo" | 'Undone' | 'Expired';
+  undo_kind?: string | null;
+  undo_ref?: string | null;
+  undo_status: 'none' | 'undoable' | 'undone' | 'expired';
+  created_at: string;
+}
+
+export interface RoutineStepItem {
+  action: 'open_app' | 'open_folder' | 'open_url';
+  target: string;
+  display: string;
+}
+
+export interface SavedRoutineItem {
+  id: string;
+  name: string;
+  pattern_key: string;
+  time_bucket: string;
+  steps: RoutineStepItem[];
+  status: 'suggested' | 'approved' | 'dismissed';
+  run_count: number;
+  last_run_at?: string | null;
+  created_at: string;
+}
+
+export interface RoutineSuggestionItem {
+  pattern_key: string;
+  name: string;
+  time_bucket: string;
+  days_observed: number;
+  steps: RoutineStepItem[];
+  source: 'activity_timeline';
+}
+
+export interface RoutinesResponse {
+  routines: SavedRoutineItem[];
+  suggestions: RoutineSuggestionItem[];
+}
+
+export interface SkillActionItem {
+  id: string;
+  label: string;
+  action: 'open_app' | 'open_folder' | 'open_url';
+  target: string;
+  display?: string;
+}
+
+export interface SkillManifest {
+  schema_version: number;
+  name: string;
+  display_name: string;
+  version: string;
+  description: string;
+  author: string;
+  permissions: string[];
+  actions: SkillActionItem[];
+}
+
+export interface InstalledSkillItem {
+  id: string;
+  skill_name: string;
+  version: string;
+  schema_version: number;
+  display_name: string;
+  description: string;
+  author: string;
+  permissions: string[];
+  actions: SkillActionItem[];
+  enabled: boolean;
+  trust_level: string;
+  installed_at: string;
+  updated_at: string;
+}
+
+export interface SkillsListResponse {
+  skills: InstalledSkillItem[];
+  templates: SkillManifest[];
+  schema_version: number;
+  arbitrary_code_plugins_allowed: boolean;
+  sandbox_notice: string;
+}
+
+export interface RemoteDeviceItem {
+  id: string;
+  device_name: string;
+  token_prefix: string;
+  revoked: boolean;
+  last_seen_at?: string | null;
+  created_at: string;
+}
+
+export interface RemoteApprovalItem {
+  id: string;
+  action_kind: string;
+  title: string;
+  detail: string;
+  status: 'pending' | 'approved' | 'denied';
+  requested_by: string;
+  resolved_by?: string | null;
+  created_at: string;
+}
+
+export interface RemoteAuditItem {
+  id: number;
+  device_id?: string | null;
+  client_ip: string;
+  endpoint: string;
+  outcome: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface RemoteAccessStatusResponse {
+  enabled: boolean;
+  warning: string;
+  tailscale_ip: string;
+  detected_tailscale_ips: string[];
+  browser_profile_path: string;
+  browser_profile_note: string;
+  session_unlocked: boolean;
+  session_lock_warning?: string | null;
+  sqlcipher: {
+    sqlcipher_driver_installed: boolean;
+    encrypted_backup_available: boolean;
+    note: string;
+  };
+  devices: RemoteDeviceItem[];
+  approvals: RemoteApprovalItem[];
+  audit_logs: RemoteAuditItem[];
+}
+
+export interface EnabledFolderItem {
+  id: string;
+  folder_key: string;
+  display_name: string;
+  folder_path: string;
+  is_preset: boolean;
+  enabled: boolean;
+  content_index_enabled: boolean;
+  indexed_files_count?: number;
+  exists_on_disk?: boolean;
+  last_indexed_at?: string | null;
+}
+
+export interface FileSearchResult {
+  folder_id: string;
+  folder_name: string;
+  filename: string;
+  relative_path: string;
+  full_path: string;
+  extension: string;
+  size_bytes: number;
+  size_kb: number;
+  modified_at: string;
+  matched_via: string;
+  snippet?: string | null;
+}
+
+export interface FileSearchResponse {
+  results: FileSearchResult[];
+  total_found: number;
+  searched_folders: number;
+  content_fts_used: boolean;
+}
+
+export interface OrganizeMoveItem {
+  filename: string;
+  category: string;
+  source_path: string;
+  dest_path: string;
+  file_size: number;
+  file_mtime: number;
+}
+
+export interface OrganizePreviewResponse {
+  has_changes: boolean;
+  plan_id: string | null;
+  batch_label?: string;
+  folder_key: string;
+  folder_display: string;
+  total_files?: number;
+  moves: OrganizeMoveItem[];
+  skipped: Array<{ file: string; reason: string }>;
+  reply: string;
 }
 
 export interface Level2PlanStep {
@@ -165,6 +469,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -172,7 +484,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -283,6 +600,23 @@ export interface MemoryCandidateSuggestion {
   content: string;
 }
 
+export interface WorkspaceSymbolItem {
+  symbol: string;
+  kind: 'function' | 'class' | 'symbol';
+  path: string;
+  line: number;
+}
+
+export interface ClipboardExplainResponse {
+  error_type: string;
+  headline: string;
+  locations: { path: string; line: number; snippet: string }[];
+  suggestions: string[];
+  scrubbed_text: string;
+  ai_explanation?: string | null;
+  read_only: boolean;
+}
+
 export interface WorkspaceIntelligenceResponse {
   root_path: string;
   folder_name: string;
@@ -293,6 +627,7 @@ export interface WorkspaceIntelligenceResponse {
   readme_preview: string;
   query: string;
   matches: { path: string; line: number; snippet: string }[];
+  symbols?: WorkspaceSymbolItem[];
   read_only: boolean;
 }
 
@@ -343,6 +678,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -350,7 +693,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -391,9 +739,49 @@ export interface ConversationSummary {
   project_id?: string | null;
   model_name?: string | null;
   archived: number;
+  active_branch_id?: string;
   created_at: string;
   updated_at: string;
   message_count?: number;
+}
+
+export interface ConversationBranch {
+  id: string;
+  conversation_id: string;
+  parent_branch_id?: string | null;
+  fork_point_message_id?: number | null;
+  edit_root_message_id?: number | null;
+  label: string;
+  revision_index: number;
+  created_at?: string;
+}
+
+export interface ScreenContextMetadata {
+  capture_id?: string;
+  generation_seq?: number;
+  capture_mode?: string;
+  source_label?: string;
+  captured_at?: number;
+  normalized_dimensions?: string;
+  model?: string;
+}
+
+export interface ScreenContextHandoff {
+  captureId: string | null;
+  generationSeq: number | null;
+  mode: 'display' | 'window' | 'region' | null;
+  sourceLabel: string;
+  width: number | null;
+  height: number | null;
+  scaleFactor?: number;
+  confirmed: boolean;
+  capturedAt: number;
+  retentionMode?: CaptureRetentionMode | null;
+  expiresAt?: number | null;
+  stale?: boolean;
+  warningText?: string | null;
+  promptSummary?: string | null;
+  answerSummary?: string | null;
 }
 
 export interface ConversationMessage {
@@ -405,12 +793,24 @@ export interface ConversationMessage {
   provider?: string | null;
   tokens_per_second?: number | null;
   eval_count?: number | null;
+  branch_id?: string;
+  parent_message_id?: number | null;
+  revision_number?: number;
+  edited_from_message_id?: number | null;
+  superseded_by_branch_id?: string | null;
+  is_active?: boolean;
+  status?: 'completed' | 'failed' | 'cancelled' | 'generating' | 'outdated' | 'superseded' | 'deleted';
+  context_meta?: ScreenContextMetadata | null;
   created_at?: string;
+  updated_at?: string | null;
   isMock?: boolean;
   wasCancelled?: boolean;
 }
 
 export interface ConversationDetail extends ConversationSummary {
+  active_branch_id: string;
+  branches?: ConversationBranch[];
+  outdated_count?: number;
   messages: ConversationMessage[];
 }
 
@@ -490,6 +890,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -497,7 +905,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -556,8 +969,10 @@ export interface ResearchSource {
   url: string;
   domain: string;
   title: string;
+  excerpt?: string;
+  matched_passages?: number;
   fetched_at: string;
-  bytes_read: number;
+  bytes_read?: number;
 }
 
 export interface ResearchRequestItem {
@@ -622,6 +1037,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -629,7 +1052,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -664,6 +1092,42 @@ export interface Level2RouteResponse {
   logs?: Level2ActionLog[];
 }
 
+export interface FileUndoBatch {
+  batch_id: string;
+  batch_label: string;
+  folder_key: string;
+  total_files: number;
+  active_files: number;
+  undone_files: number;
+  created_at: string;
+  expires_at: string;
+  can_undo: boolean;
+}
+
+export interface DesktopWindowInfo {
+  hwnd: number;
+  pid: number;
+  title: string;
+  executable_path: string;
+  exe_name: string;
+}
+
+export interface DesktopControlInfo {
+  name: string;
+  control_type: string;
+  automation_id: string;
+  is_enabled: boolean;
+  is_password: boolean;
+}
+
+export interface DesktopInspectResponse {
+  window: DesktopWindowInfo;
+  input_source: 'ui_tree';
+  untrusted_data: boolean;
+  controls_count: number;
+  controls: DesktopControlInfo[];
+}
+
 export interface ResourceMetrics {
   cpu_percent: number;
   ram_used_gb: number;
@@ -679,14 +1143,136 @@ export interface ResourceMetrics {
   timestamp: number;
 }
 
+export interface ResourceRamBounds {
+  min_ram_gb: number;
+  max_ram_gb: number;
+  detected_total_ram_gb: number | null;
+  presets_gb: number[];
+}
+
+export interface ResourceCpuBounds {
+  min_cpu_percent: number;
+  max_cpu_percent: number;
+}
+
 export interface ResourceLimits {
   max_cpu_percent: number;
   min_ram_gb: number;
   max_concurrent_tasks: number;
+  mute_resource_notifications?: boolean;
   active_workers: string[];
+  ram_bounds?: ResourceRamBounds;
+  cpu_bounds?: ResourceCpuBounds;
+  hard_boundaries?: {
+    max_cpu_percent: number;
+    min_ram_gb: number;
+  };
 }
 
-export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'happy';
+export interface VoiceProfileItem {
+  id: string;
+  label: string;
+  style: 'female' | 'male' | 'child_style' | 'anime_style';
+  license: string;
+  origin_note: string;
+  cloning_allowed: boolean;
+}
+
+export interface EmailNotificationItem {
+  id: string;
+  sender: string;
+  subject: string;
+  category: 'payment' | 'company' | 'other';
+  message_link: string;
+  input_source: 'email_untrusted';
+  notified: boolean;
+  seen: boolean;
+  received_at: string;
+  created_at?: string;
+}
+
+export interface EmailNotifierStatusResponse {
+  enabled: boolean;
+  provider_preset: string;
+  imap_host: string;
+  imap_port: number;
+  username: string;
+  webmail_base_url: string;
+  company_domains: string[];
+  payment_keywords: string[];
+  last_sync_at: string | null;
+  last_error: string;
+  has_app_password: boolean;
+  vault_available: boolean;
+  read_only: boolean;
+  stores_body: boolean;
+  google_policy_note: string;
+  provider_presets?: Record<string, { label: string; imap_host: string; imap_port: number; webmail_base_url: string }>;
+  unread_count: number;
+  notifications: EmailNotificationItem[];
+}
+
+export interface VoiceSettings {
+  voice_enabled: boolean;
+  tts_enabled: boolean;
+  speak_main_chat: boolean;
+  stt_model: 'tiny' | 'base' | 'base.en' | 'small';
+  tts_rate: number;
+  preferred_tts: 'auto' | 'kokoro' | 'piper' | 'sapi5';
+  voice_profile: string;
+  voice_cloning_enabled: boolean;
+}
+
+export interface VoiceStatus {
+  mode: 'push_to_talk_only';
+  passive_listening: boolean;
+  voice_enabled: boolean;
+  voice_cloning_enabled: boolean;
+  is_speaking: boolean;
+  is_transcribing: boolean;
+  last_stt_ms: number | null;
+  last_tts_ms: number | null;
+  last_stt_engine: string | null;
+  last_tts_engine: string | null;
+  limits: {
+    max_audio_bytes: number;
+    max_text_chars: number;
+  };
+  engines: {
+    stt: {
+      ready: boolean;
+      active_engine: string | null;
+      installed_engines: string[];
+      sounddevice_ready?: boolean;
+      install_hint?: string | null;
+    };
+    tts: {
+      ready: boolean;
+      active_engine: string | null;
+      installed_engines: string[];
+      install_hint?: string | null;
+    };
+  };
+  profiles?: VoiceProfileItem[];
+  settings: VoiceSettings;
+}
+
+export interface VoiceTranscribeResponse {
+  text: string;
+  language: string;
+  engine: string;
+  model: string;
+  stt_ms: number;
+  input_source: string;
+}
+
+export interface VoiceSpeakResponse {
+  started: boolean;
+  engine: string | null;
+  truncated: boolean;
+  chars?: number;
+  reason?: string;
+}
 
 export interface AIModelCatalogItem {
   name: string;
@@ -733,6 +1319,57 @@ export interface AIProviderStatus {
   fallback_notice?: string | null;
 }
 
+export interface FloatingCompanionBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FloatingCompanionState {
+  enabled: boolean;
+  visible: boolean;
+  launchOnStartup: boolean;
+  bounds: FloatingCompanionBounds;
+  shortcut: string;
+  shortcutRegistered: boolean;
+  shortcutConflict: boolean;
+  shortcutError?: string | null;
+}
+
+export interface VisionCapabilityStatus {
+  phase: number;
+  screenCaptureSupported: boolean;
+  continuousCaptureAllowed?: boolean;
+  permanentStorageByDefault?: boolean;
+  cameraSupported: boolean;
+  ollamaCallsAllowed: boolean;
+  modelLoadingAllowed: boolean;
+  explicitConsentRequired: boolean;
+  reason: string;
+}
+
+export type CaptureRetentionMode = 'single_turn' | 'session_until_cleared' | 'ttl_5m';
+
+export interface ScreenCapturePreview {
+  captureId: string;
+  generationSeq?: number;
+  mode: 'display' | 'window' | 'region';
+  sourceLabel: string;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  byteLength: number;
+  previewDataUrl: string;
+  confirmed: boolean;
+  createdAt: number;
+  capturedAt?: number;
+  retentionMode?: CaptureRetentionMode;
+  expiresAt?: number | null;
+  staleAfterMs?: number;
+  storageNote: string;
+}
+
 export interface NexusBridge {
   system: {
     getSessionToken?: () => Promise<string | null>;
@@ -745,6 +1382,8 @@ export interface NexusBridge {
     toggleCompanion: () => void;
     enterMiniMode?: () => void;
     enterMainMode?: () => void;
+    setGenerationBusy?: (busy: boolean) => void;
+    getProcessMemory?: () => Promise<{ total_working_set_mb: number; renderer_mb: number; total_private_mb: number; process_count: number }>;
     readClipboardText?: () => Promise<string>;
     pickFileAndRead?: () => Promise<{ name?: string; path?: string; content?: string; truncated?: boolean; error?: string } | null>;
     pickFolder?: () => Promise<string | null>;
@@ -757,8 +1396,86 @@ export interface NexusBridge {
     sendAction: (action: string, payload?: any) => void;
     setExpanded?: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => void;
     moveBy?: (dx: number, dy: number) => void;
+    setTheme?: (theme: 'light' | 'dark') => void;
     close?: () => void;
     reportBackgroundTask?: (task: BackgroundTaskState) => void;
+    getFloatingState?: () => Promise<FloatingCompanionState>;
+    setFloatingEnabled?: (enabled: boolean) => Promise<FloatingCompanionState>;
+    toggleFloating?: () => Promise<FloatingCompanionState>;
+    showFloating?: () => Promise<FloatingCompanionState>;
+    hideFloating?: () => Promise<FloatingCompanionState>;
+    moveTo?: (pos: { x?: number; y?: number; dx?: number; dy?: number }) => Promise<FloatingCompanionBounds>;
+    setLaunchOnStartup?: (launchOnStartup: boolean) => Promise<FloatingCompanionState>;
+    setFloatingShortcut?: (shortcut: string) => Promise<{
+      ok: boolean;
+      error?: string;
+      state: FloatingCompanionState;
+    }>;
+    getVisionCapabilities?: () => Promise<VisionCapabilityStatus>;
+    captureListSources?: () => Promise<{ displays: any[]; windows: any[] }>;
+    captureScreen?: (req: { mode: 'display' | 'window'; sourceId: string }) => Promise<{
+      ok: boolean;
+      capture?: ScreenCapturePreview;
+      error?: string;
+    }>;
+    captureStartRegion?: () => Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      capture?: ScreenCapturePreview;
+      error?: string;
+    }>;
+    captureConfirm?: (
+      captureId: string,
+      retentionMode?: CaptureRetentionMode
+    ) => Promise<{
+      ok: boolean;
+      captureId?: string;
+      generationSeq?: number;
+      confirmed?: boolean;
+      retentionMode?: CaptureRetentionMode;
+      expiresAt?: number | null;
+      error?: string;
+    }>;
+    captureSetRetention?: (
+      captureId: string,
+      retentionMode: CaptureRetentionMode
+    ) => Promise<{ ok: boolean; meta?: any; error?: string }>;
+    captureGetMeta?: () => Promise<{ ok: boolean; meta: any }>;
+    captureDiscard?: (captureId?: string) => Promise<{ ok: boolean }>;
+    visionListModels?: () => Promise<any>;
+    visionAsk?: (req: {
+      captureId: string;
+      prompt: string;
+      requestId: string;
+      modelName?: string;
+      isExplicitConfirmation?: boolean;
+      retentionMode?: CaptureRetentionMode;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    }) => Promise<any>;
+    visionStream?: (req: {
+      captureId: string;
+      prompt: string;
+      requestId: string;
+      modelName?: string;
+      isExplicitConfirmation?: boolean;
+      retentionMode?: CaptureRetentionMode;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    }) => Promise<any>;
+    onVisionStreamEvent?: (callback: (evt: any) => void) => () => void;
+    visionStatus?: (requestId: string, captureId?: string, captureGenerationSeq?: number) => Promise<any>;
+    visionCancel?: (requestId: string) => Promise<any>;
+    runCommand?: (command: string) => Promise<{
+      ok: boolean;
+      handled?: boolean;
+      mode?: string;
+      reply?: string;
+      error?: string;
+    }>;
+    sendContextToChat?: (req?: {
+      captureId?: string;
+      promptSummary?: string;
+      answerSummary?: string;
+    }) => Promise<{ ok: boolean; context?: ScreenContextHandoff; error?: string }>;
   };
 }
 

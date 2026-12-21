@@ -1,8 +1,8 @@
-# Contributing to NEXUS
+# Contributing to NexusBlob
 
-Thank you for your interest in contributing to NEXUS.
+Thank you for your interest in contributing to NexusBlob.
 
-NEXUS is a local-first AI desktop workspace built with Python (FastAPI), TypeScript (Electron), and React. Because NEXUS interacts directly with local hardware and model runtimes, all contributions must respect our safety and resource management invariants.
+NexusBlob is a local-first AI desktop workspace built with Python (FastAPI), TypeScript (Electron), and React. Because NexusBlob interacts directly with local hardware and model runtimes, all contributions must respect our safety and resource management invariants.
 
 ---
 

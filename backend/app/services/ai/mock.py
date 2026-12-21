@@ -12,7 +12,9 @@ from app.services.ai.registry import (
     DEFAULT_CHAT_MODEL,
     MODEL_REGISTRY,
     validate_chat_model,
+    validate_vision_model,
     inject_system_prompt,
+    inject_vision_system_prompt,
 )
 
 
@@ -32,6 +34,7 @@ class MockAIProvider(BaseAIProvider):
             AIModelInfo("qwen2.5-coder:7b", size_gb=4.68, context_window=16384, family="qwen", role="restricted_coding"),
             AIModelInfo("nomic-embed-text:latest", size_gb=0.26, context_window=8192, family="nomic", role="memory_embeddings"),
             AIModelInfo("qwen3:1.7b", size_gb=1.30, context_window=8192, family="qwen", role="optional"),
+            AIModelInfo("moondream:latest", size_gb=1.74, context_window=4096, family="moondream", role="vision_assistant"),
         ]
 
     @property
@@ -86,19 +89,13 @@ class MockAIProvider(BaseAIProvider):
         return True
 
     async def detect_hardware(self) -> Dict[str, Any]:
-        """Simulate hardware inspection for Intel Core i3-1215U machine."""
-        return {
-            "has_nvidia_gpu": False,
-            "gpu_name": "Intel(R) UHD Graphics (Integrated)",
-            "vram_gb": 0.0,
-            "cpu_arch": "x86_64",
-            "cpu_cores": 6,
-            "cpu_threads": 8,
-            "recommended_execution_device": "CPU (AVX2-optimized)",
-            "safe_max_model_param_b": "3B",
-            "concurrency_policy": "Single chat model residence only (Never concurrent)",
-            "notes": "Low power i3 laptop profile: recommended 1B-1.5B quantized models (gemma3:1b, qwen2.5-coder:1.5b)."
-        }
+        """Inspect live host hardware alongside simulation fallback note."""
+        from app.services.ai.setup import build_provider_hardware_payload
+
+        return build_provider_hardware_payload(
+            notes="Hardware-adaptive local fallback simulation active when Ollama is offline.",
+            provider_type="mock",
+        )
 
     async def list_models(self) -> List[Dict[str, Any]]:
         models = []
@@ -116,6 +113,11 @@ class MockAIProvider(BaseAIProvider):
             d["is_experimental"] = spec.is_experimental if spec else False
             d["warning_message"] = spec.warning_message if spec else None
             d["capabilities"] = list(spec.capabilities) if spec else ["general_chat"]
+            d["supports_vision"] = bool(spec.supports_vision) if spec else False
+            d["vision_verification_status"] = spec.vision_verification_status if spec else "not_applicable"
+            d["runtime_num_ctx"] = spec.runtime_num_ctx if spec else 4096
+            d["language_support"] = spec.language_support if spec else "Multilingual"
+            d["min_ollama_version"] = spec.min_ollama_version if spec else None
             d["is_mock"] = True
             d["provider"] = "mock"
             d["status"] = "ready_in_mock_cache"
@@ -299,3 +301,99 @@ class MockAIProvider(BaseAIProvider):
             }
         finally:
             self._release_generation_lock()
+
+    async def generate_vision_response(
+        self,
+        messages: List[Dict[str, str]],
+        image_bytes: bytes,
+        model_name: str = "moondream:latest",
+        request_id: str = "",
+        abort_event: Optional[asyncio.Event] = None,
+        **_kwargs: Any,
+    ) -> Dict[str, Any]:
+        spec = validate_vision_model(model_name, is_explicit_confirmation=True)
+        if abort_event and abort_event.is_set():
+            raise asyncio.CancelledError("Vision request cancelled prior to execution.")
+        async with self._coordinator.lease(self.provider_id, spec.tag, operation="vision", allow_nested=True):
+            _ = inject_vision_system_prompt(messages, spec)
+            self._loaded_model = spec.tag
+            self._selected_model = spec.tag
+            user_prompt = messages[-1].get("content", "") if messages else ""
+            reply = (
+                f"[Mock Simulation — {spec.display_name}] Ollama is offline. "
+                f"Screen capture ({len(image_bytes)} bytes normalized PNG) received safely in RAM for prompt: '{user_prompt}'."
+            )
+            return {
+                "provider": self.provider_id,
+                "model": spec.tag,
+                "display_name": spec.display_name,
+                "role": spec.role,
+                "reply": reply,
+                "is_mock_response": True,
+                "request_id": request_id,
+                "usage": {
+                    "prompt_tokens": len(user_prompt.split()),
+                    "completion_tokens": len(reply.split()),
+                    "total_tokens": len(user_prompt.split()) + len(reply.split()),
+                    "tokens_per_second": 25.0,
+                    "duration_seconds": 0.05,
+                },
+            }
+
+    async def stream_vision_response(
+        self,
+        messages: List[Dict[str, str]],
+        image_bytes: bytes,
+        model_name: str = "moondream:latest",
+        request_id: str = "",
+        abort_event: Optional[asyncio.Event] = None,
+        **_kwargs: Any,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        spec = validate_vision_model(model_name, is_explicit_confirmation=True)
+        if abort_event and abort_event.is_set():
+            raise asyncio.CancelledError("Vision request cancelled prior to execution.")
+        async with self._coordinator.lease(self.provider_id, spec.tag, operation="vision", allow_nested=True):
+            _ = inject_vision_system_prompt(messages, spec)
+            self._loaded_model = spec.tag
+            self._selected_model = spec.tag
+            user_prompt = messages[-1].get("content", "") if messages else ""
+            reply = (
+                f"[Mock Simulation — {spec.display_name}] Ollama is offline. "
+                f"Screen capture ({len(image_bytes)} bytes normalized PNG) received safely in RAM for prompt: '{user_prompt}'."
+            )
+            words = reply.split(" ")
+            for i, word in enumerate(words):
+                if abort_event and abort_event.is_set():
+                    raise asyncio.CancelledError("Mock vision stream cancelled.")
+                delta = word + (" " if i < len(words) - 1 else "")
+                yield {
+                    "event": "token",
+                    "token": delta,
+                    "done": False,
+                    "provider": self.provider_id,
+                    "model": spec.tag,
+                    "display_name": spec.display_name,
+                    "role": spec.role,
+                    "request_id": request_id,
+                }
+                await asyncio.sleep(0.01)
+
+            yield {
+                "event": "done",
+                "token": "",
+                "done": True,
+                "provider": self.provider_id,
+                "model": spec.tag,
+                "display_name": spec.display_name,
+                "role": spec.role,
+                "reply": reply,
+                "is_mock_response": True,
+                "request_id": request_id,
+                "usage": {
+                    "prompt_tokens": len(user_prompt.split()),
+                    "completion_tokens": len(words),
+                    "total_tokens": len(user_prompt.split()) + len(words),
+                    "tokens_per_second": 25.0,
+                    "duration_seconds": 0.05,
+                },
+            }

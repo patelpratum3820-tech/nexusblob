@@ -10,9 +10,10 @@ Design guarantees:
 - Zero automatic/background calls: runs ONLY on explicit user tool execution or approved
   Action Plan execution.
 """
+from datetime import datetime, timezone
 import re
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 import httpx
 
@@ -20,6 +21,18 @@ from app.db.database import get_setting, set_setting
 
 _YOUTUBE_ID_RE = re.compile(r'"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"')
 _YOUTUBE_WATCH_RE = re.compile(r"^https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}$")
+NO_MATCH_REPLY = "I'm not sure / couldn't find that."
+
+
+def _build_source_card(url: str, title: str, excerpt: str) -> Dict[str, Any]:
+    parsed = urlparse(url)
+    return {
+        "url": url,
+        "domain": (parsed.hostname or "").lower() or "source",
+        "title": title[:160],
+        "excerpt": (excerpt or "")[:320],
+        "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
 
 FREE_API_KEY_SLOTS: Dict[str, Dict[str, str]] = {
     "youtube": {
@@ -152,14 +165,34 @@ async def execute_free_tool_query(tool_id: str, query: str) -> Dict[str, Any]:
             slug = quote_plus(q.replace(" ", "_"))
             url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}"
             r = await client.get(url, headers={"User-Agent": "NEXUS-Personal-AI/1.0"})
+            if r.status_code == 404:
+                return {
+                    "tool": "wikipedia",
+                    "title": q,
+                    "summary": NO_MATCH_REPLY,
+                    "source_url": url,
+                    "sources": [],
+                }
             if r.status_code != 200:
                 raise RuntimeError(f"Wikipedia returned HTTP {r.status_code} for '{q}'.")
             data = r.json()
+            extract = (data.get("extract") or "").strip()
+            page_url = data.get("content_urls", {}).get("desktop", {}).get("page") or url
+            page_title = data.get("title") or q
+            if not extract:
+                return {
+                    "tool": "wikipedia",
+                    "title": page_title,
+                    "summary": NO_MATCH_REPLY,
+                    "source_url": page_url,
+                    "sources": [],
+                }
             return {
                 "tool": "wikipedia",
-                "title": data.get("title") or q,
-                "summary": data.get("extract") or "No summary found.",
-                "source_url": data.get("content_urls", {}).get("desktop", {}).get("page") or url,
+                "title": page_title,
+                "summary": extract,
+                "source_url": page_url,
+                "sources": [_build_source_card(page_url, page_title, extract)],
             }
 
         if tool_id == "duckduckgo":
@@ -170,18 +203,22 @@ async def execute_free_tool_query(tool_id: str, query: str) -> Dict[str, Any]:
             if r.status_code != 200:
                 raise RuntimeError(f"DuckDuckGo returned HTTP {r.status_code}.")
             data = r.json()
-            abstract = data.get("AbstractText") or ""
+            abstract = (data.get("AbstractText") or "").strip()
             topics = [
                 t.get("Text", "")
                 for t in (data.get("RelatedTopics") or [])[:4]
                 if isinstance(t, dict) and t.get("Text")
             ]
-            summary = abstract or ("\n• ".join(topics) if topics else "No instant answer available for this phrase.")
+            summary = abstract or ("\n• ".join(topics) if topics else NO_MATCH_REPLY)
+            src_url = data.get("AbstractURL") or f"https://duckduckgo.com/?q={quote_plus(q)}"
+            heading = data.get("Heading") or q
+            sources = [_build_source_card(src_url, heading, summary)] if summary != NO_MATCH_REPLY else []
             return {
                 "tool": "duckduckgo",
-                "title": data.get("Heading") or q,
+                "title": heading,
                 "summary": summary,
-                "source_url": data.get("AbstractURL") or f"https://duckduckgo.com/?q={quote_plus(q)}",
+                "source_url": src_url,
+                "sources": sources,
             }
 
         if tool_id == "open_meteo":
@@ -193,7 +230,13 @@ async def execute_free_tool_query(tool_id: str, query: str) -> Dict[str, Any]:
                 raise RuntimeError(f"Geocoding returned HTTP {geo.status_code}.")
             places = geo.json().get("results") or []
             if not places:
-                raise RuntimeError(f"Could not find location '{q}'.")
+                return {
+                    "tool": "open_meteo",
+                    "title": f"Weather in {q}",
+                    "summary": NO_MATCH_REPLY,
+                    "source_url": "https://open-meteo.com/",
+                    "sources": [],
+                }
             loc = places[0]
             w = await client.get(
                 "https://api.open-meteo.com/v1/forecast",
@@ -211,11 +254,13 @@ async def execute_free_tool_query(tool_id: str, query: str) -> Dict[str, Any]:
                 f"{cur.get('temperature_2m')}°C, Humidity {cur.get('relative_humidity_2m')}%, "
                 f"Wind {cur.get('wind_speed_10m')} km/h."
             )
+            title = f"Weather in {loc.get('name')}"
             return {
                 "tool": "open_meteo",
-                "title": f"Weather in {loc.get('name')}",
+                "title": title,
                 "summary": summary,
                 "source_url": "https://open-meteo.com/",
+                "sources": [_build_source_card("https://open-meteo.com/", title, summary)],
             }
 
         if tool_id == "github_repos":
@@ -231,11 +276,20 @@ async def execute_free_tool_query(tool_id: str, query: str) -> Dict[str, Any]:
                 f"• {it.get('full_name')} ({it.get('stargazers_count', 0)}★) — {(it.get('description') or '')[:90]}"
                 for it in items[:5]
             ]
+            sources = [
+                _build_source_card(
+                    it.get("html_url") or f"https://github.com/{it.get('full_name', '')}",
+                    str(it.get("full_name") or "GitHub Repo"),
+                    str(it.get("description") or f"{it.get('stargazers_count', 0)} stars"),
+                )
+                for it in items[:3]
+            ]
             return {
                 "tool": "github_repos",
                 "title": f"Top GitHub Repos for '{q}'",
-                "summary": "\n".join(lines) if lines else "No matching GitHub repositories found.",
+                "summary": "\n".join(lines) if lines else NO_MATCH_REPLY,
                 "source_url": f"https://github.com/search?q={quote_plus(q)}",
+                "sources": sources,
             }
 
         if tool_id == "hackernews":
@@ -250,11 +304,20 @@ async def execute_free_tool_query(tool_id: str, query: str) -> Dict[str, Any]:
                 f"• {h.get('title') or h.get('story_title') or 'Untitled'} ({h.get('points') or 0} pts)"
                 for h in hits[:5]
             ]
+            sources = [
+                _build_source_card(
+                    h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID', '')}",
+                    str(h.get("title") or h.get("story_title") or "HN Story"),
+                    f"{h.get('points') or 0} points · {h.get('num_comments') or 0} comments",
+                )
+                for h in hits[:3]
+            ]
             return {
                 "tool": "hackernews",
                 "title": f"Hacker News for '{q}'",
-                "summary": "\n".join(lines) if lines else "No matching stories found.",
+                "summary": "\n".join(lines) if lines else NO_MATCH_REPLY,
                 "source_url": f"https://hn.algolia.com/?q={quote_plus(q)}",
+                "sources": sources,
             }
 
         if tool_id == "gnews":
@@ -269,11 +332,20 @@ async def execute_free_tool_query(tool_id: str, query: str) -> Dict[str, Any]:
                 raise RuntimeError(f"GNews returned HTTP {r.status_code}.")
             arts = r.json().get("articles") or []
             lines = [f"• {a.get('title')} — {a.get('source', {}).get('name', '')}" for a in arts[:5]]
+            sources = [
+                _build_source_card(
+                    a.get("url") or "https://gnews.io/",
+                    str(a.get("title") or "Article"),
+                    str(a.get("description") or a.get("source", {}).get("name", "")),
+                )
+                for a in arts[:3]
+            ]
             return {
                 "tool": "gnews",
                 "title": f"News for '{q}'",
-                "summary": "\n".join(lines) if lines else "No headlines found.",
+                "summary": "\n".join(lines) if lines else NO_MATCH_REPLY,
                 "source_url": arts[0].get("url") if arts else "https://gnews.io/",
+                "sources": sources,
             }
 
     raise ValueError(f"Unsupported free tool '{tool_id}'.")

@@ -88,8 +88,10 @@ class TestPhase16MaintenanceFixes(unittest.TestCase):
         res_ram_low = self.client.post("/api/resources/limits", json={"min_ram_gb": 0.5})
         self.assertEqual(res_ram_low.status_code, 400)
 
-        # Invalid RAM: > 8.0 GB
-        res_ram_high = self.client.post("/api/resources/limits", json={"min_ram_gb": 9.0})
+        # Invalid RAM: > hardware-scaled max ceiling
+        current_limits = self.client.get("/api/resources/limits").json()
+        max_ram_ceiling = current_limits["ram_bounds"]["max_ram_gb"]
+        res_ram_high = self.client.post("/api/resources/limits", json={"min_ram_gb": max_ram_ceiling + 1.0})
         self.assertEqual(res_ram_high.status_code, 400)
 
         # Invalid tasks: < 1

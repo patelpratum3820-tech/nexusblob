@@ -1,9 +1,9 @@
 """
-Conversation History & SQLite FTS5 Search endpoints for NEXUS.
+Conversation History, Revision Branching, Message Management & SQLite FTS5 Search endpoints for NEXUS.
 """
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from typing import Optional
+from typing import Any, Dict, Optional
 from app.services.conversations import ConversationService
 
 router = APIRouter(prefix="/api/conversations", tags=["Conversations"])
@@ -22,6 +22,14 @@ class AppendMessageRequest(BaseModel):
     provider: Optional[str] = None
     tokens_per_second: Optional[float] = None
     eval_count: Optional[int] = None
+    branch_id: Optional[str] = None
+    parent_message_id: Optional[int] = None
+    status: str = "completed"
+    context_meta: Optional[Dict[str, Any]] = None
+
+
+class EditMessageRequest(BaseModel):
+    content: str
 
 
 class UpdateConversationRequest(BaseModel):
@@ -34,7 +42,7 @@ def search_conversations(
     q: str = Query(..., min_length=1),
     limit: int = Query(25, ge=1, le=100),
 ):
-    """Instant SQLite FTS5 search across saved conversations and message content."""
+    """Instant SQLite FTS5 search across saved conversations and active message content."""
     return ConversationService.search_conversations(q, limit=limit)
 
 
@@ -63,8 +71,8 @@ def create_conversation(req: CreateConversationRequest):
 
 
 @router.get("/{conversation_id}")
-def get_conversation(conversation_id: str):
-    conv = ConversationService.get_conversation(conversation_id)
+def get_conversation(conversation_id: str, branch_id: Optional[str] = None):
+    conv = ConversationService.get_conversation(conversation_id, branch_id=branch_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conv
@@ -81,6 +89,10 @@ def append_message(conversation_id: str, req: AppendMessageRequest):
             provider=req.provider,
             tokens_per_second=req.tokens_per_second,
             eval_count=req.eval_count,
+            branch_id=req.branch_id,
+            parent_message_id=req.parent_message_id,
+            status=req.status,
+            context_meta=req.context_meta,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -88,6 +100,41 @@ def append_message(conversation_id: str, req: AppendMessageRequest):
     if not msg:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return msg
+
+
+@router.post("/{conversation_id}/messages/{message_id}/edit")
+def edit_message(conversation_id: str, message_id: int, req: EditMessageRequest):
+    try:
+        res = ConversationService.edit_user_message(conversation_id, message_id, req.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not res:
+        raise HTTPException(status_code=404, detail="Conversation or message not found")
+    return res
+
+
+@router.post("/{conversation_id}/messages/{message_id}/regenerate")
+def regenerate_message(conversation_id: str, message_id: int):
+    res = ConversationService.prepare_regenerate(conversation_id, message_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Conversation or message not found")
+    return res
+
+
+@router.delete("/{conversation_id}/messages/{message_id}")
+def delete_message(conversation_id: str, message_id: int):
+    res = ConversationService.delete_message(conversation_id, message_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Conversation or message not found")
+    return {"status": "deleted", "message_id": message_id, "conversation": res}
+
+
+@router.post("/{conversation_id}/branches/{branch_id}/select")
+def select_branch(conversation_id: str, branch_id: str):
+    conv = ConversationService.switch_branch(conversation_id, branch_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation or branch not found")
+    return conv
 
 
 @router.patch("/{conversation_id}")

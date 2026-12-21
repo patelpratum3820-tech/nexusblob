@@ -304,6 +304,32 @@ class TestResourceCPUCache(unittest.TestCase):
                         self.assertTrue(avail)
                         self.assertEqual(cpu_val, 30.0)
 
+    def test_11_transient_100_percent_tick_spike_confirms_real_load(self):
+        """A spurious 100.0% sub-tick spike re-samples cleanly, while sustained 100.0% still rejects."""
+        clock = FakeClock(1100.0)
+        fake_gst = FakeGetSystemTimes([
+            (1000, 1000, 500),
+            (1000, 2000, 500),   # spurious 100.0% tick (idle_delta=0, total_sys=1000)
+            (1800, 2800, 700),   # sustained follow-up: 20.0% -> admitted!
+            (1800, 3800, 700),   # sustained 100.0% tick
+            (1800, 4800, 700),   # confirmed 100.0% -> rejected!
+        ])
+
+        with patch.object(self.mgr, "_get_ram_info", return_value={
+            "total_gb": 16.0, "avail_gb": 6.0, "used_gb": 10.0, "load_percent": 62.5
+        }):
+            with patch("ctypes.windll.kernel32.GetSystemTimes", side_effect=fake_gst):
+                with patch("time.monotonic", side_effect=clock):
+                    with patch("app.services.resource_mgr.time.sleep", return_value=None):
+                        self.mgr._get_system_cpu()
+                        clock.advance(0.05)
+                        self.assertEqual(self.mgr.check_inference_admission(), (True, None))
+
+                        clock.advance(0.05)
+                        admitted, reason = self.mgr.check_inference_admission()
+                        self.assertFalse(admitted)
+                        self.assertIn("CPU utilization too high", reason)
+
 
 if __name__ == "__main__":
     unittest.main()

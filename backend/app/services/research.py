@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 import ipaddress
 import json
+import re
 import socket
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -30,6 +31,61 @@ TECH_DISCLAIMER = "Informational summary from cited source URL; verify before ap
 
 MAX_RESPONSE_BYTES = 262144  # 256 KB safe text extraction ceiling
 MAX_EXCERPT_CHARS = 5000
+NO_MATCH_REPLY = "I'm not sure / couldn't find that."
+
+_TOPIC_STOPWORDS = {
+    "the", "and", "for", "with", "about", "what", "when", "where", "which", "who",
+    "whom", "whose", "why", "how", "from", "into", "onto", "that", "this", "these",
+    "those", "are", "was", "were", "can", "could", "would", "should", "does", "did",
+    "has", "have", "had", "explain", "check", "find", "show", "tell", "give",
+}
+
+
+def extract_topic_keywords(topic: str) -> List[str]:
+    """Extract normalized search keywords from a research topic."""
+    tokens = re.findall(r"[A-Za-z0-9]{2,}", topic or "")
+    out: List[str] = []
+    for tok in tokens:
+        low = tok.lower()
+        if low in _TOPIC_STOPWORDS:
+            continue
+        if len(low) >= 3 or tok.isupper() or tok.isdigit():
+            if low not in out:
+                out.append(low)
+    return out
+
+
+def select_grounded_excerpts(topic: str, retrieved_text: str, max_passages: int = 8) -> List[str]:
+    """
+    Select only sentences/lines from retrieved text that match the topic keywords.
+    Returns empty list when retrieved text has no matching content for substantive keywords.
+    """
+    raw_lines = [ln.strip() for ln in (retrieved_text or "").splitlines() if ln.strip()]
+    if not raw_lines:
+        return []
+
+    keywords = extract_topic_keywords(topic)
+    if not keywords:
+        return raw_lines[:max_passages]
+
+    scored: List[tuple[int, int, str]] = []
+    for idx, line in enumerate(raw_lines):
+        low = line.lower()
+        hits = 0
+        for kw in keywords:
+            if kw in low:
+                hits += 1
+        if hits > 0:
+            scored.append((hits, -idx, line))
+
+    if not scored:
+        return []
+
+    scored.sort(reverse=True)
+    # Preserve original reading order among top matching passages
+    chosen = scored[:max_passages]
+    chosen.sort(key=lambda item: -item[1])
+    return [item[2] for item in chosen]
 
 
 class _ReadableTextExtractor(HTMLParser):
@@ -284,40 +340,52 @@ class PermissionedResearchService:
             else:
                 extracted = raw_text[:MAX_EXCERPT_CHARS]
 
-            if not extracted.strip():
-                extracted = "(No readable text extracted from target page.)"
+            extracted_raw = extracted.strip()
+            matched_passages = select_grounded_excerpts(req["topic"], extracted_raw)
+            has_match = bool(extracted_raw and matched_passages)
 
-            summary_text = extracted[:1500]
-            if use_ai_summary:
-                factory = AIProviderFactory.get_instance()
-                provider = await factory.get_active_provider()
-                if not factory.coordinator.is_locked:
-                    try:
-                        ai_res = await provider.generate_response(
-                            messages=[
-                                {
-                                    "role": "user",
-                                    "content": (
-                                        f"Topic: {req['topic']}\n"
-                                        f"Source URL: {req['target_url']}\n"
-                                        "Summarize ONLY facts directly present in this fetched source excerpt. "
-                                        "Do not invent citations.\n\n"
-                                        f"{extracted[:3000]}"
-                                    ),
-                                }
-                            ],
-                            max_tokens=256,
-                        )
-                        if ai_res.get("reply"):
-                            summary_text = ai_res["reply"]
-                    except Exception:
-                        pass
+            if not has_match:
+                summary_text = NO_MATCH_REPLY
+                source_excerpt = "No matching passages found for this topic in the retrieved text."
+            else:
+                grounded_context = "\n".join(matched_passages)[:3000]
+                summary_text = "\n".join(matched_passages)[:1500]
+                source_excerpt = matched_passages[0][:360]
+
+                if use_ai_summary:
+                    factory = AIProviderFactory.get_instance()
+                    provider = await factory.get_active_provider()
+                    if not factory.coordinator.is_locked:
+                        try:
+                            ai_res = await provider.generate_response(
+                                messages=[
+                                    {
+                                        "role": "user",
+                                        "content": (
+                                            f"Topic: {req['topic']}\n"
+                                            f"Source URL: {req['target_url']}\n"
+                                            "Answer ONLY from the retrieved passages below. "
+                                            "Do not invent facts or citations. "
+                                            f"If the passages do not answer the topic, reply strictly: {NO_MATCH_REPLY}\n\n"
+                                            f"{grounded_context}"
+                                        ),
+                                    }
+                                ],
+                                max_tokens=256,
+                            )
+                            candidate_reply = (ai_res.get("reply") or "").strip()
+                            if candidate_reply:
+                                summary_text = candidate_reply
+                        except Exception:
+                            pass
 
             sources = [
                 {
                     "url": req["target_url"],
                     "domain": req["target_domain"],
                     "title": page_title,
+                    "excerpt": source_excerpt,
+                    "matched_passages": len(matched_passages),
                     "fetched_at": now_iso,
                     "bytes_read": len(raw_bytes),
                 }

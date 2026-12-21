@@ -4,6 +4,7 @@ Permission-Gated Legal & Technical Research endpoints.
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.services.research import PermissionedResearchService
+from app.services.timeline import record_timeline_event
 
 router = APIRouter(prefix="/api/research", tags=["PermissionedResearch"])
 
@@ -54,6 +55,13 @@ async def approve_research_request(request_id: str, req: ApproveResearchRequest)
 
     if not result:
         raise HTTPException(status_code=404, detail="Research request not found")
+    record_timeline_event(
+        event_type="research_fetch",
+        action="research_fetch",
+        target=result.get("target_domain") or result.get("target_url", request_id),
+        result=result.get("permission_status", "completed"),
+        undoable=False,
+    )
     return result
 
 
@@ -62,6 +70,13 @@ def deny_research_request(request_id: str):
     result = PermissionedResearchService.deny_request(request_id)
     if not result:
         raise HTTPException(status_code=404, detail="Research request not found")
+    record_timeline_event(
+        event_type="research_fetch",
+        action="research_fetch",
+        target=result.get("target_domain") or result.get("target_url", request_id),
+        result=result.get("permission_status", "completed"),
+        undoable=False,
+    )
     return result
 
 

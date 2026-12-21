@@ -1,17 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="100%" height="100%">
   <defs>
-    <linearGradient id="favGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#c4b5fd"/>
-      <stop offset="100%" stop-color="#6366f1"/>
+    <linearGradient id="tileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#272D38"/>
+      <stop offset="50%" stop-color="#141820"/>
+      <stop offset="100%" stop-color="#0B0D12"/>
     </linearGradient>
+    <linearGradient id="tileRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="blobOrb" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="40%" stop-color="#7DD3FC"/>
+      <stop offset="78%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </radialGradient>
   </defs>
-  <rect width="64" height="64" rx="14" fill="#0b0d14"/>
-  <polygon points="32,10 49,20 49,44 32,54 15,44 15,20" fill="#131627" stroke="url(#favGrad)" stroke-width="2.5" stroke-linejoin="round"/>
-  <line x1="32" y1="18" x2="32" y2="32" stroke="#8b5cf6" stroke-width="2"/>
-  <line x1="32" y1="32" x2="20" y2="32" stroke="#38bdf8" stroke-width="2"/>
-  <line x1="32" y1="32" x2="44" y2="32" stroke="#38bdf8" stroke-width="2"/>
-  <line x1="32" y1="32" x2="24" y2="45" stroke="#818cf8" stroke-width="2"/>
-  <line x1="32" y1="32" x2="40" y2="45" stroke="#818cf8" stroke-width="2"/>
-  <circle cx="32" cy="32" r="5" fill="#a78bfa"/>
-  <circle cx="32" cy="32" r="2" fill="#ffffff"/>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#tileBg)" stroke="url(#tileRim)" stroke-width="1.5"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M16 45 V20 L33 44 V20"/>
+    <path d="M33 33 H41.5 A6 6 0 0 1 41.5 45 H33"/>
+  </g>
+  <circle cx="41.5" cy="23.5" r="6" fill="url(#blobOrb)" stroke="#BAE6FD" stroke-width="0.6"/>
+  <ellipse cx="39.5" cy="21" rx="2.1" ry="1.2" transform="rotate(-28 39.5 21)" fill="#FFFFFF" fill-opacity="0.78"/>
 </svg>

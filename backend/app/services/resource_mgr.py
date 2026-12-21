@@ -49,6 +49,7 @@ class ResourceManager:
         self.max_cpu_limit = MAX_SAFE_CPU_PERCENT
         self.min_ram_limit_gb = MIN_SAFE_AVAILABLE_RAM_GB
         self.max_concurrent_tasks = 2
+        self.mute_resource_notifications = False
         self.active_workers: List[str] = []
         self._last_cpu_time = 0.0
         self._cpu_lock = threading.Lock()
@@ -90,9 +91,12 @@ class ResourceManager:
             persisted_ram = get_setting("min_ram_limit_gb")
             if persisted_ram:
                 val = float(persisted_ram)
-                # Settings can only be stricter than or equal to hard boundary (>= 2.0 GB)
-                if HARD_MIN_AVAILABLE_RAM_GB <= val <= 8.0:
+                max_ram_bound = self.get_configurable_ram_bounds()["max_ram_gb"]
+                # Settings can only stay within [HARD_MIN_AVAILABLE_RAM_GB, hardware-scaled max]
+                if HARD_MIN_AVAILABLE_RAM_GB <= val <= max_ram_bound:
                     self.min_ram_limit_gb = val
+                elif val > max_ram_bound:
+                    self.min_ram_limit_gb = max_ram_bound
                 else:
                     self.min_ram_limit_gb = HARD_MIN_AVAILABLE_RAM_GB
 
@@ -101,6 +105,10 @@ class ResourceManager:
                 val = int(persisted_tasks)
                 if 1 <= val <= 4:
                     self.max_concurrent_tasks = val
+
+            persisted_mute = get_setting("mute_resource_notifications")
+            if persisted_mute is not None:
+                self.mute_resource_notifications = persisted_mute.strip().lower() in ("1", "true", "yes")
         except Exception:
             pass
 
@@ -127,13 +135,18 @@ class ResourceManager:
             return False
         return True
 
-    def check_inference_admission(self, min_ram_override_gb: Optional[float] = None) -> tuple[bool, Optional[str]]:
+    def check_inference_admission(
+        self,
+        min_ram_override_gb: Optional[float] = None,
+        reclaimable_ram_gb: float = 0.0,
+    ) -> tuple[bool, Optional[str]]:
         """
         Evaluates whether current system resources permit starting local AI inference:
         - Fails closed if CPU or RAM telemetry is missing, unavailable, or malformed.
         - CPU percent must not exceed effective_max_cpu (<= 80.0%).
-        - Available RAM must not fall below the stricter of effective_min_ram (>= 2.0 GB)
-          and any model-specific reserve override (e.g. 4.0 GB for Phi-4-mini).
+        - Available RAM (plus conservative 85% reclaim credit ONLY when switching away from a
+          verified NEXUS-managed resident model) must not fall below effective_min_ram (>= 2.0 GB)
+          or `min_ram_override_gb`.
         Returns (admitted: bool, reason_if_rejected: Optional[str]).
         """
         metrics = self.sample_metrics()
@@ -169,21 +182,43 @@ class ResourceManager:
             )
 
         if cpu > self.effective_max_cpu:
-            return (
-                False,
-                f"CPU utilization too high ({cpu}% > limit {self.effective_max_cpu}%). "
-                "Inference rejected to preserve system and Antigravity responsiveness."
-            )
+            # Windows GetSystemTimes can report a spurious 100.0% over sub-20ms ticks when
+            # route-decision and stream admission fire back-to-back. Confirm over a short 80ms window.
+            if cpu >= 99.5:
+                time.sleep(0.08)
+                confirmed_cpu = self._get_system_cpu()
+                if confirmed_cpu is not None:
+                    cpu = confirmed_cpu
+            if cpu > self.effective_max_cpu:
+                return (
+                    False,
+                    f"CPU utilization too high ({cpu}% > limit {self.effective_max_cpu}%). "
+                    "Inference rejected to preserve system and Antigravity responsiveness."
+                )
 
         required_ram = self.effective_min_ram
         if min_ram_override_gb is not None:
             required_ram = max(required_ram, float(min_ram_override_gb))
 
-        if avail_ram < required_ram:
+        conservative_reclaim = max(0.0, float(reclaimable_ram_gb or 0.0)) * 0.85
+        effective_avail_ram = round(float(avail_ram) + conservative_reclaim, 2)
+
+        if effective_avail_ram < required_ram:
+            extra_tip = ""
+            if self.effective_min_ram > HARD_MIN_AVAILABLE_RAM_GB + 0.5:
+                extra_tip = (
+                    f" Tip: lower 'Minimum Guaranteed Free RAM Floor' in Settings from "
+                    f"{self.effective_min_ram} GB back to {HARD_MIN_AVAILABLE_RAM_GB} GB."
+                )
+            reclaim_note = (
+                f" (including ~{conservative_reclaim:.2f} GB projected unload reclaim)"
+                if conservative_reclaim > 0
+                else ""
+            )
             return (
                 False,
-                f"Available RAM too low ({avail_ram} GB < reserve {required_ram} GB). "
-                "Inference rejected to preserve Antigravity & OS priority reserve."
+                f"Available RAM too low ({avail_ram} GB live{reclaim_note} < reserve {required_ram} GB). "
+                f"Inference rejected to preserve Antigravity & OS priority reserve.{extra_tip}"
             )
 
         return True, None
@@ -192,7 +227,8 @@ class ResourceManager:
         self,
         max_cpu_percent: Optional[float] = None,
         min_ram_gb: Optional[float] = None,
-        max_concurrent_tasks: Optional[int] = None
+        max_concurrent_tasks: Optional[int] = None,
+        mute_resource_notifications: Optional[bool] = None
     ) -> Dict[str, Any]:
         """
         Validate, apply, and persist resource thresholds.
@@ -210,13 +246,23 @@ class ResourceManager:
             self.max_cpu_limit = float(max_cpu_percent)
             set_setting("max_cpu_percent", str(self.max_cpu_limit))
 
+        bounds = self.get_configurable_ram_bounds()
         if min_ram_gb is not None:
+            max_ram_bound = bounds["max_ram_gb"]
+            detected_total = bounds.get("detected_total_ram_gb")
             if min_ram_gb < HARD_MIN_AVAILABLE_RAM_GB:
                 raise ValueError(
                     f"min_ram_gb cannot be lower than hard safety reserve of {HARD_MIN_AVAILABLE_RAM_GB} GB, got {min_ram_gb} GB"
                 )
-            if min_ram_gb > 8.0:
-                raise ValueError(f"min_ram_gb cannot exceed 8.0 GB, got {min_ram_gb} GB")
+            if min_ram_gb > max_ram_bound:
+                detected_label = (
+                    f"{detected_total} GB detected RAM"
+                    if detected_total is not None
+                    else "detected system RAM"
+                )
+                raise ValueError(
+                    f"min_ram_gb cannot exceed {max_ram_bound} GB ({detected_label}), got {min_ram_gb} GB"
+                )
             self.min_ram_limit_gb = float(min_ram_gb)
             set_setting("min_ram_limit_gb", str(self.min_ram_limit_gb))
 
@@ -226,12 +272,67 @@ class ResourceManager:
             self.max_concurrent_tasks = int(max_concurrent_tasks)
             set_setting("max_concurrent_tasks", str(self.max_concurrent_tasks))
 
+        if mute_resource_notifications is not None:
+            self.mute_resource_notifications = bool(mute_resource_notifications)
+            set_setting("mute_resource_notifications", "true" if self.mute_resource_notifications else "false")
+
         return {
             "max_cpu_percent": self.effective_max_cpu,
             "min_ram_gb": self.effective_min_ram,
             "max_concurrent_tasks": self.max_concurrent_tasks,
-            "active_workers": self.active_workers
+            "mute_resource_notifications": self.mute_resource_notifications,
+            "active_workers": self.active_workers,
+            "ram_bounds": bounds,
+            "cpu_bounds": {
+                "min_cpu_percent": 40.0,
+                "max_cpu_percent": HARD_MAX_CPU_PERCENT,
+            },
         }
+
+    @staticmethod
+    def compute_configurable_ram_bounds(total_ram_gb: Optional[float]) -> Dict[str, Any]:
+        """
+        Compute safe configurable RAM reserve bounds scaled to installed physical RAM.
+        Never allows options above detected physical RAM, while scaling cleanly for 8/16/32/64+ GB PCs.
+        """
+        min_floor = float(HARD_MIN_AVAILABLE_RAM_GB)
+        detected_total: Optional[float] = None
+        if ResourceManager._is_valid_number(total_ram_gb, 0.5, None):
+            detected_total = round(float(total_ram_gb), 2)
+
+        if detected_total is None:
+            max_ram_gb = 8.0
+        else:
+            headroom_cap = max(min_floor, detected_total - min_floor)
+            ratio_cap = detected_total * 0.75
+            raw_cap = min(ratio_cap, headroom_cap)
+            rounded_half = round(raw_cap * 2.0) / 2.0
+            max_ram_gb = max(min_floor, min(rounded_half, detected_total))
+
+        candidate_presets = (2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0)
+        upper_preset_cap = min(max_ram_gb, detected_total) if detected_total is not None else max_ram_gb
+        presets_gb = [
+            float(v)
+            for v in candidate_presets
+            if min_floor <= v <= upper_preset_cap
+        ]
+        if not presets_gb:
+            presets_gb = [min_floor]
+
+        return {
+            "min_ram_gb": min_floor,
+            "max_ram_gb": float(max_ram_gb),
+            "detected_total_ram_gb": detected_total,
+            "presets_gb": presets_gb,
+        }
+
+    def get_configurable_ram_bounds(self, total_ram_gb: Optional[float] = None) -> Dict[str, Any]:
+        """Return configurable RAM bounds derived from detected physical host RAM."""
+        if total_ram_gb is None:
+            ram_info = self._get_ram_info()
+            if ram_info and "total_gb" in ram_info:
+                total_ram_gb = ram_info["total_gb"]
+        return self.compute_configurable_ram_bounds(total_ram_gb)
 
     @classmethod
     def get_instance(cls) -> "ResourceManager":

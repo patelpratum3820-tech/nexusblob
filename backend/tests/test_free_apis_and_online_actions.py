@@ -172,3 +172,57 @@ class TestFreeAPIsAndOnlineActions(unittest.TestCase):
             self.assertEqual(rev_yt.status_code, 200)
             self.assertNotIn("youtube.com", rev_yt.json()["trusted_hosts"]["always"])
             self.client.delete("/api/actions/trusted-hosts/github.com")
+
+    def test_05_camera_uwp_apps_and_natural_youtube_video_intents(self):
+        fake_explorer_proc = MagicMock()
+        fake_explorer_proc.poll.return_value = 1  # Windows Explorer UWP handoff returns 1 cleanly
+        with patch("app.services.actions.resolve_allowlisted_app_executable", return_value=r"C:\Windows\explorer.exe"), \
+             patch("app.services.actions.subprocess.Popen", return_value=fake_explorer_proc) as popen_mock:
+            for msg, expected_app in (
+                ("open camera", "Microsoft.WindowsCamera_8wekyb3d8bbwe!App"),
+                ("camera kholo", "Microsoft.WindowsCamera_8wekyb3d8bbwe!App"),
+                ("open settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+                ("open snipping tool", "Microsoft.ScreenSketch_8wekyb3d8bbwe!App"),
+            ):
+                res = self.client.post(
+                    "/api/actions/route",
+                    json={"message": msg, "input_source": "user_typed"},
+                )
+                self.assertEqual(res.status_code, 200)
+                body = res.json()
+                self.assertTrue(body["handled"])
+                self.assertTrue(body["executed"], f"Expected executed for {msg}: {body}")
+                self.assertEqual(
+                    popen_mock.call_args.args[0],
+                    [r"C:\Windows\explorer.exe", f"shell:AppsFolder\\{expected_app}"],
+                )
+
+            # Vague deictic YouTube request gives a clear guidance reply (never hallucinations)
+            vague = self.client.post(
+                "/api/actions/route",
+                json={"message": "open this video in youtube", "input_source": "user_typed"},
+            ).json()
+            self.assertTrue(vague["handled"])
+            self.assertEqual(vague["mode"], "rejected")
+            self.assertIn("which YouTube video", vague["reply"])
+
+            # Specific video/play/URL YouTube requests stage Plan cards accurately
+            for msg in (
+                "open lofi beats video in youtube",
+                "watch python tutorial on yt",
+                "open youtube and play interstellar theme",
+            ):
+                r = self.client.post(
+                    "/api/actions/route",
+                    json={"message": msg, "input_source": "user_typed"},
+                ).json()
+                self.assertTrue(r["handled"], msg)
+                self.assertEqual(r["mode"], "plan_pending", msg)
+                self.assertEqual(r["steps"][0]["search_engine"], "youtube_play", msg)
+
+            direct_url = self.client.post(
+                "/api/actions/route",
+                json={"message": "open https://www.youtube.com/watch?v=dQw4w9WgXcQ in youtube", "input_source": "user_typed"},
+            ).json()
+            self.assertEqual(direct_url["mode"], "plan_pending")
+            self.assertEqual(direct_url["steps"][0]["target"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")

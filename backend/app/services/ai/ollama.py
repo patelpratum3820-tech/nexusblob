@@ -13,21 +13,26 @@ Strict constraints:
 - Never log prompt or response contents to console, telemetry, or disk.
 - Clean upstream cancellation via socket closure on client disconnect.
 """
-import json
 import asyncio
+import base64
+import json
 import time
-from typing import Dict, List, Any, Optional, AsyncGenerator, Set
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Set, Tuple
+import httpcore
 import httpx
 from app.services.ai.base import BaseAIProvider
 from app.services.ai.coordinator import SharedGenerationCoordinator
+from app.services.ai.process_inspector import OllamaProcessInspector
 from app.services.ai.registry import (
     DEFAULT_CHAT_MODEL,
     MODEL_REGISTRY,
     ConfirmationRequiredError,
     ModelSpec,
     build_custom_model_spec,
-    validate_chat_model,
     inject_system_prompt,
+    inject_vision_system_prompt,
+    validate_chat_model,
+    validate_vision_model,
 )
 
 OLLAMA_HOST = "127.0.0.1"
@@ -44,6 +49,72 @@ TAG_TO_ROLE_MAP = {tag: spec.role for tag, spec in MODEL_REGISTRY.items()}
 class OwnershipInspectionError(RuntimeError):
     """Raised when Ollama /api/ps residency inspection fails and model ownership cannot be verified."""
     pass
+
+
+class PreSendCancelledError(RuntimeError):
+    """Raised when an upstream request was aborted BEFORE transmitting bytes to Ollama."""
+    pass
+
+
+class UpstreamCancellationConfirmedError(RuntimeError):
+    """Raised when upstream inference termination is authoritatively confirmed."""
+    pass
+
+
+class EmptyVisionReplyError(ValueError):
+    """Raised after confirmed upstream completion when the model outputs empty text."""
+    pass
+    pass
+
+
+class _SocketBindingBackend(httpcore.AsyncNetworkBackend):
+    """Wrap httpcore TCP connect to capture socket loopback tuple before sending HTTP bytes."""
+
+    def __init__(
+        self,
+        inner: httpcore.AsyncNetworkBackend,
+        on_connected: Callable[[str, int, str, int], None],
+    ):
+        self._inner = inner
+        self._on_connected = on_connected
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options: Any = None,
+    ) -> httpcore.AsyncNetworkStream:
+        stream = await self._inner.connect_tcp(
+            host,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+        sock = stream.get_extra_info("socket")
+        if sock is not None:
+            try:
+                local_ip, local_port = sock.getsockname()[:2]
+                remote_ip, remote_port = sock.getpeername()[:2]
+                self._on_connected(str(local_ip), int(local_port), str(remote_ip), int(remote_port))
+            except Exception:
+                pass
+        return stream
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: Optional[float] = None,
+        socket_options: Any = None,
+    ) -> httpcore.AsyncNetworkStream:
+        return await self._inner.connect_unix_socket(
+            path, timeout=timeout, socket_options=socket_options
+        )
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
 
 
 class OllamaAIProvider(BaseAIProvider):
@@ -163,29 +234,41 @@ class OllamaAIProvider(BaseAIProvider):
         return self._cached_version
 
     async def detect_hardware(self) -> Dict[str, Any]:
-        """Detect local hardware profile and Ollama integration status."""
+        """Detect live local hardware profile and Ollama integration status."""
+        from app.services.ai.setup import build_provider_hardware_payload
+
         avail = await self.is_available()
-        return {
-            "has_nvidia_gpu": False,
-            "gpu_name": "Intel(R) UHD Graphics (Integrated)",
-            "vram_gb": 0.0,
-            "cpu_arch": "x86_64",
-            "cpu_cores": 6,
-            "cpu_threads": 8,
-            "recommended_execution_device": "CPU (AVX2-optimized)",
-            "safe_max_model_param_b": "3B",
-            "concurrency_policy": "Single chat model residence only (Never concurrent)",
-            "ollama_available": avail,
-            "ollama_version": self._cached_version,
-            "ollama_endpoint": self.base_url,
-            "provider_type": "ollama",
-            "phase": "2.4-multimodel"
-        }
+        return build_provider_hardware_payload(
+            ollama_available=avail,
+            ollama_version=self._cached_version,
+            ollama_endpoint=self.base_url,
+            provider_type="ollama",
+            phase="2.4-multimodel",
+        )
+
+    async def _fetch_model_show_capabilities(self, tag: str) -> Optional[List[str]]:
+        """Query local /api/show capability metadata (primary source for custom vision support)."""
+        try:
+            async with httpx.AsyncClient(
+                timeout=2.5,
+                trust_env=False,
+                headers={"User-Agent": "NEXUS-Core/1.0"},
+            ) as client:
+                resp = await client.post(f"{self.base_url}/api/show", json={"name": tag})
+                if resp.status_code != 200:
+                    return None
+                data = resp.json()
+                caps = data.get("capabilities")
+                if isinstance(caps, list):
+                    return [str(c).strip().lower() for c in caps if str(c).strip()]
+        except Exception:
+            return None
+        return None
 
     async def list_models(self) -> List[Dict[str, Any]]:
         """
         Discovers installed models from Ollama /api/tags and maps them to NEXUS roles.
-        Uses exact discovered tags. Does not assume a model exists if absent from /api/tags.
+        Uses exact discovered tags. Uses /api/show capability metadata for non-catalog models.
         """
         if not await self.is_available():
             return []
@@ -210,9 +293,20 @@ class OllamaAIProvider(BaseAIProvider):
             details = m.get("details", {})
 
             spec = MODEL_REGISTRY.get(tag)
-            custom_spec = build_custom_model_spec(tag, size_gb=size_gb) if spec is None else None
+            show_caps: Optional[List[str]] = None
+            custom_spec: Optional[ModelSpec] = None
+            if spec is None:
+                show_caps = await self._fetch_model_show_capabilities(tag)
+                custom_spec = build_custom_model_spec(
+                    tag,
+                    size_gb=size_gb,
+                    show_capabilities=show_caps,
+                )
             eff_spec = spec or custom_spec
-            role = spec.role if spec else TAG_TO_ROLE_MAP.get(tag, "unassigned")
+            role = spec.role if spec else TAG_TO_ROLE_MAP.get(
+                tag,
+                "custom_vision" if eff_spec.supports_vision else "unassigned",
+            )
 
             family = details.get("family", "")
             if not family:
@@ -222,6 +316,10 @@ class OllamaAIProvider(BaseAIProvider):
                     family = "qwen"
                 elif "phi" in tag:
                     family = "phi"
+                elif "moondream" in tag:
+                    family = "moondream"
+                elif "llama" in tag:
+                    family = "llama"
                 elif "nomic" in tag:
                     family = "nomic"
                 else:
@@ -246,6 +344,13 @@ class OllamaAIProvider(BaseAIProvider):
                 "min_ram_gb": eff_spec.min_ram_gb,
                 "is_experimental": eff_spec.is_experimental,
                 "warning_message": eff_spec.warning_message,
+                "capabilities": list(eff_spec.capabilities),
+                "show_capabilities": show_caps,
+                "supports_vision": bool(eff_spec.supports_vision),
+                "vision_verification_status": eff_spec.vision_verification_status,
+                "runtime_num_ctx": eff_spec.runtime_num_ctx,
+                "language_support": eff_spec.language_support,
+                "min_ollama_version": eff_spec.min_ollama_version,
                 "is_mock": False,
                 "provider": "ollama",
                 "status": "ready_local"
@@ -350,6 +455,13 @@ class OllamaAIProvider(BaseAIProvider):
                 "is_experimental": spec.is_experimental,
                 "warning_message": spec.warning_message,
                 "capabilities": list(spec.capabilities),
+                "supports_vision": bool(spec.supports_vision),
+                "vision_verification_status": spec.vision_verification_status,
+                "runtime_num_ctx": spec.runtime_num_ctx,
+                "language_support": spec.language_support,
+                "min_ollama_version": spec.min_ollama_version,
+                "quantization_level": inst.get("quantization_level", "") if inst else "",
+                "digest": inst.get("digest", "") if inst else "",
                 "is_installed": inst is not None,
                 "size_gb": inst["size_gb"] if inst else None,
                 "parameter_size": inst.get("parameter_size", "") if inst else "",
@@ -379,7 +491,14 @@ class OllamaAIProvider(BaseAIProvider):
                 "min_ram_gb": inst["min_ram_gb"],
                 "is_experimental": inst.get("is_experimental", False),
                 "warning_message": inst.get("warning_message"),
-                "capabilities": list(build_custom_model_spec(tag, size_gb=inst.get("size_gb")).capabilities),
+                "capabilities": list(inst.get("capabilities") or []),
+                "show_capabilities": inst.get("show_capabilities"),
+                "supports_vision": bool(inst.get("supports_vision", False)),
+                "vision_verification_status": inst.get("vision_verification_status", "not_applicable"),
+                "runtime_num_ctx": inst.get("runtime_num_ctx", 4096),
+                "language_support": inst.get("language_support", "Multilingual"),
+                "quantization_level": inst.get("quantization_level", ""),
+                "digest": inst.get("digest", ""),
                 "is_installed": True,
                 "size_gb": inst.get("size_gb"),
                 "parameter_size": inst.get("parameter_size", ""),
@@ -402,16 +521,22 @@ class OllamaAIProvider(BaseAIProvider):
             "models": catalog,
         }
 
-    async def _ensure_ownership_checked(self, target_model: str) -> None:
+    async def _ensure_ownership_checked(
+        self,
+        target_model: str,
+        required_ram_gb: Optional[float] = None,
+        resource_mgr: Optional[Any] = None,
+    ) -> None:
         """
         Inspects /api/ps before loading/inference:
         - Determines externally owned vs NEXUS-managed resident models.
         - Never unloads externally owned models.
-        - If NEXUS owns a different model, safely unloads it before switching.
-        - Aborts switch if unloading fails.
+        - Evaluates post-switch headroom BEFORE unloading prior NEXUS model, unloads safely,
+          re-checks live post-unload RAM, and attempts /api/ps-verified rollback restoration if needed.
         """
         running = await self.inspect_running_models()
-        running_names = {m["name"] for m in running}
+        running_by_name = {m["name"]: m for m in running}
+        running_names = set(running_by_name.keys())
 
         if not self._ownership_initialized:
             self._pre_existing_models = running_names
@@ -429,9 +554,26 @@ class OllamaAIProvider(BaseAIProvider):
                 f"Please unload it externally before starting '{target_model}'."
             )
 
-        # If NEXUS manages a different model, unload it first to guarantee single-model residency
+        # If NEXUS manages a different model, verify projected post-switch admission BEFORE unloading it
         if self._nexus_managed_model and self._nexus_managed_model != target_model:
             prev_model = self._nexus_managed_model
+            prev_spec = MODEL_REGISTRY.get(prev_model)
+            prev_run = running_by_name.get(prev_model) or {}
+            reclaimable_gb = float(
+                prev_run.get("size_vram_gb")
+                or (prev_spec.size_gb if prev_spec else 1.2)
+                or 1.2
+            )
+            if resource_mgr is not None and required_ram_gb is not None:
+                ok_proj, reason_proj = resource_mgr.check_inference_admission(
+                    min_ram_override_gb=required_ram_gb,
+                    reclaimable_ram_gb=reclaimable_gb,
+                )
+                if not ok_proj:
+                    raise RuntimeError(
+                        f"Insufficient projected headroom even after unloading '{prev_model}': {reason_proj}"
+                    )
+
             unloaded = await self.unload_model(prev_model)
             if not unloaded:
                 raise RuntimeError(
@@ -439,12 +581,58 @@ class OllamaAIProvider(BaseAIProvider):
                     f"Aborting model switch to '{target_model}'."
                 )
 
+            if resource_mgr is not None and required_ram_gb is not None:
+                ok_live, reason_live = resource_mgr.check_inference_admission(
+                    min_ram_override_gb=required_ram_gb,
+                )
+                if not ok_live:
+                    restored = await self._attempt_restore_model(prev_model, resource_mgr=resource_mgr)
+                    restore_note = (
+                        f"Previous model '{prev_model}' was safely restored and verified resident."
+                        if restored
+                        else f"Previous model '{prev_model}' could not be restored cleanly and remains unloaded."
+                    )
+                    raise RuntimeError(
+                        f"Post-unload live memory check failed for '{target_model}': {reason_live}. {restore_note}"
+                    )
+
         if target_model in running_names and target_model != self._nexus_managed_model:
             # Target model was already resident externally; preserve external ownership
             self._nexus_managed_model = None
         else:
             # NEXUS manages this target model
             self._nexus_managed_model = target_model
+
+    async def _attempt_restore_model(self, model_tag: str, resource_mgr: Optional[Any] = None) -> bool:
+        """
+        Attempt safe restoration of a previously NEXUS-managed model after post-unload switch failure.
+        Never claims restoration unless /api/ps explicitly confirms residency.
+        """
+        spec = MODEL_REGISTRY.get(model_tag)
+        min_ram = spec.min_ram_gb if spec else 1.5
+        if resource_mgr is not None:
+            ok_prev, _ = resource_mgr.check_inference_admission(min_ram_override_gb=min_ram)
+            if not ok_prev:
+                return False
+        try:
+            async with httpx.AsyncClient(
+                timeout=8.0,
+                trust_env=False,
+                headers={"User-Agent": "NEXUS-Core/1.0"},
+            ) as client:
+                res = await client.post(
+                    f"{self.base_url}/api/generate",
+                    json={"model": model_tag, "prompt": "", "keep_alive": "5m", "stream": False},
+                )
+                if res.status_code != 200:
+                    return False
+            running = await self.inspect_running_models()
+            if any(m.get("name") == model_tag for m in running):
+                self._nexus_managed_model = model_tag
+                return True
+        except Exception:
+            pass
+        return False
 
     async def load_model(self, model_name: str, is_explicit_confirmation: bool = False) -> Dict[str, Any]:
         """
@@ -478,6 +666,91 @@ class OllamaAIProvider(BaseAIProvider):
         except Exception:
             return False
 
+    async def pull_model(self, model_tag: str, allow_custom_installed: bool = False) -> Dict[str, Any]:
+        """
+        Explicitly pull a shipped catalog model (or update an explicitly confirmed installed tag)
+        through local Ollama (`127.0.0.1:11434/api/pull`) inside atomic coordinator lease.
+        """
+        from app.services.ai.setup import get_shipped_catalog_map
+
+        clean_tag = (model_tag or "").strip()
+        if not allow_custom_installed and clean_tag not in get_shipped_catalog_map():
+            raise ValueError(f"Model '{clean_tag}' is not in the shipped NEXUS model catalog.")
+
+        if not await self.is_available():
+            raise ConnectionError(f"Local Ollama daemon is unreachable at {self.base_url}.")
+
+        async with self._coordinator.lease(self.provider_id, clean_tag, operation="pull", allow_nested=True):
+            try:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=10.0, read=600.0, write=10.0, pool=10.0),
+                    trust_env=False,
+                    headers={"User-Agent": "NEXUS-Core/1.0"},
+                ) as client:
+                    res = await client.post(
+                        f"{self.base_url}/api/pull",
+                        json={"model": clean_tag, "stream": False},
+                    )
+                if res.status_code != 200:
+                    detail = res.text[:240] if hasattr(res, "text") else f"HTTP {res.status_code}"
+                    raise RuntimeError(f"Ollama pull failed ({res.status_code}): {detail}")
+                payload = res.json() if res.content else {"status": "success"}
+                if isinstance(payload, dict) and payload.get("error"):
+                    raise RuntimeError(str(payload["error"]))
+                return {
+                    "model": clean_tag,
+                    "status": payload.get("status", "success") if isinstance(payload, dict) else "success",
+                }
+            except httpx.ConnectError as exc:
+                raise ConnectionError(f"Failed to connect to local Ollama on {self.base_url}") from exc
+            except httpx.TimeoutException as exc:
+                raise TimeoutError("Local Ollama pull timed out.") from exc
+
+    async def delete_model(self, model_tag: str) -> Dict[str, Any]:
+        """
+        Safely delete an exact local Ollama model tag via `/api/delete`:
+        - Refuses fail-closed if `/api/ps` reports the model resident (even if previously tracked by NEXUS).
+        - Refuses fail-closed if `/api/ps` residency cannot be verified.
+        """
+        clean_tag = (model_tag or "").strip()
+        if not clean_tag:
+            raise ValueError("Model tag is required for deletion.")
+
+        if not await self.is_available():
+            raise ConnectionError(f"Local Ollama daemon is unreachable at {self.base_url}.")
+
+        async with self._coordinator.lease(self.provider_id, clean_tag, operation="delete", allow_nested=True):
+            running = await self.inspect_running_models()
+            if any(m.get("name") == clean_tag for m in running):
+                raise RuntimeError(
+                    f"Model '{clean_tag}' is currently resident in Ollama (/api/ps). "
+                    "Deletion is refused whenever a model is resident or ownership/activity is uncertain."
+                )
+
+            try:
+                async with httpx.AsyncClient(
+                    timeout=15.0,
+                    trust_env=False,
+                    headers={"User-Agent": "NEXUS-Core/1.0"},
+                ) as client:
+                    res = await client.request(
+                        "DELETE",
+                        f"{self.base_url}/api/delete",
+                        json={"name": clean_tag},
+                    )
+                if res.status_code == 404:
+                    raise FileNotFoundError(f"Model '{clean_tag}' was not found in local Ollama.")
+                if res.status_code != 200:
+                    detail = res.text[:240] if hasattr(res, "text") else f"HTTP {res.status_code}"
+                    raise RuntimeError(f"Ollama delete failed ({res.status_code}): {detail}")
+                if self._selected_model == clean_tag:
+                    self._selected_model = DEFAULT_CHAT_MODEL
+                return {"model": clean_tag, "status": "deleted"}
+            except httpx.ConnectError as exc:
+                raise ConnectionError(f"Failed to connect to local Ollama on {self.base_url}") from exc
+            except httpx.TimeoutException as exc:
+                raise TimeoutError("Local Ollama delete timed out.") from exc
+
     async def _validate_with_installed(
         self,
         model_name: Optional[str],
@@ -489,7 +762,11 @@ class OllamaAIProvider(BaseAIProvider):
             return validate_chat_model(target, is_explicit_confirmation=is_explicit_confirmation)
         mods = installed_models if installed_models is not None else await self.list_models()
         discovered = {
-            m["name"]: build_custom_model_spec(m["name"], size_gb=m.get("size_gb"))
+            m["name"]: build_custom_model_spec(
+                m["name"],
+                size_gb=m.get("size_gb"),
+                show_capabilities=m.get("show_capabilities"),
+            )
             for m in mods
             if isinstance(m, dict) and m.get("name")
         }
@@ -597,10 +874,9 @@ class OllamaAIProvider(BaseAIProvider):
         spec = await self._validate_with_installed(model_name, is_explicit_confirmation=is_explicit_confirmation)
         target_model = spec.tag
 
-        await self._acquire_generation_lock(target_model)
         was_already_managed = (self._nexus_managed_model == target_model)
 
-        try:
+        async with self._coordinator.lease(self.provider_id, target_model, operation="generation"):
             if not await self.is_available():
                 return {
                     "provider": self.provider_id,
@@ -673,8 +949,6 @@ class OllamaAIProvider(BaseAIProvider):
                     "duration_seconds": round(time.time() - start_time, 2)
                 }
             }
-        finally:
-            self._release_generation_lock()
 
     async def stream_response(
         self,
@@ -689,23 +963,27 @@ class OllamaAIProvider(BaseAIProvider):
         spec = await self._validate_with_installed(model_name, is_explicit_confirmation=is_explicit_confirmation)
         target_model = spec.tag
 
-        await self._acquire_generation_lock(target_model)
         was_already_managed = (self._nexus_managed_model == target_model)
 
-        try:
+        async with self._coordinator.lease(self.provider_id, target_model, operation="generation"):
             if not await self.is_available():
                 raise ConnectionError(f"Ollama stream service is not reachable on {self.base_url}")
 
             await self._ensure_ownership_checked(target_model)
             prepared_messages = inject_system_prompt(messages, spec)
 
+            stream_num_predict = (
+                768
+                if spec.role in ("coding_assistant", "restricted_coding", "restricted_reasoning")
+                else 512
+            )
             payload = {
                 "model": target_model,
                 "messages": prepared_messages,
                 "stream": True,
                 "options": {
                     "temperature": 0.7,
-                    "num_predict": 256 if spec.role == "coding_assistant" else 128
+                    "num_predict": stream_num_predict
                 }
             }
 
@@ -766,7 +1044,8 @@ class OllamaAIProvider(BaseAIProvider):
                                     "is_mock": False,
                                     "eval_count": eval_count,
                                     "eval_duration_ms": round(eval_duration / 1e6, 1),
-                                    "tokens_per_second": tps
+                                    "tokens_per_second": tps,
+                                    "truncated": chunk.get("done_reason") == "length"
                                 }
                                 break
                 except httpx.ConnectError as exc:
@@ -781,5 +1060,419 @@ class OllamaAIProvider(BaseAIProvider):
                     if not stream_started and not was_already_managed and self._nexus_managed_model == target_model:
                         self._nexus_managed_model = None
                     raise
-        finally:
-            self._release_generation_lock()
+
+    async def _prepare_vision_execution(
+        self,
+        messages: List[Dict[str, str]],
+        image_bytes: bytes,
+        model_name: str,
+        *,
+        temperature: float,
+        max_tokens: int,
+        stream: bool,
+        is_explicit_confirmation: bool,
+    ) -> Tuple[Any, List[Dict[str, Any]], Dict[str, Any]]:
+        """Validate vision model, prepare system-guarded messages + base64 payload."""
+        avail = await self.is_available()
+        if not avail:
+            raise ConnectionError(f"Local Ollama daemon is unreachable at {self.base_url}.")
+
+        installed = await self.list_models()
+        discovered = {
+            m["name"]: build_custom_model_spec(
+                m["name"],
+                size_gb=m.get("size_gb"),
+                show_capabilities=m.get("show_capabilities"),
+            )
+            for m in installed
+            if isinstance(m, dict) and m.get("name") and m["name"] not in MODEL_REGISTRY
+        }
+        spec = validate_vision_model(
+            model_name,
+            is_explicit_confirmation=is_explicit_confirmation,
+            discovered_specs=discovered,
+        )
+        if spec.tag not in {m.get("name") for m in installed}:
+            raise FileNotFoundError(f"Vision model '{spec.tag}' is not installed in local Ollama.")
+
+        prepared_messages = inject_vision_system_prompt(messages, spec)
+        b64_img = base64.b64encode(image_bytes).decode("ascii")
+        # Attach screenshot to the FIRST user turn so multi-turn follow-up histories
+        # keep `[system, user(turn1 + image), assistant(reply1), user(turn2)]` cleanly.
+        for idx in range(len(prepared_messages)):
+            if prepared_messages[idx].get("role") == "user":
+                prepared_messages[idx] = {**prepared_messages[idx], "images": [b64_img]}
+                break
+
+        payload = {
+            "model": spec.tag,
+            "messages": prepared_messages,
+            "stream": stream,
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "num_ctx": int(spec.runtime_num_ctx or 4096),
+            },
+        }
+        return spec, prepared_messages, payload
+
+    def _build_vision_http_client(
+        self,
+        *,
+        inspector: OllamaProcessInspector,
+        prior_listener: Optional[Dict[str, Any]],
+        request_id: str,
+        target_model: str,
+        write_recovery_fn: Optional[Callable[[Dict[str, Any]], None]],
+        mark_sent_fn: Optional[Callable[[], None]],
+        latest_binding_ref: Dict[str, Any],
+    ) -> httpx.AsyncClient:
+        """Create AsyncClient with loopback peer-PID binding & durable in-flight marker."""
+        def _on_socket_connected(lip: str, lport: int, rip: str, rport: int) -> None:
+            binding = inspector.bind_socket_and_tree(
+                lip,
+                lport,
+                rip,
+                rport,
+                prior_listener=prior_listener,
+            )
+            latest_binding_ref.clear()
+            latest_binding_ref.update(binding)
+            if write_recovery_fn is not None:
+                write_recovery_fn({
+                    "request_id": request_id,
+                    "model": target_model,
+                    "state": "in_flight",
+                    **latest_binding_ref,
+                    "started_at": time.time(),
+                })
+            if mark_sent_fn is not None:
+                mark_sent_fn()
+
+        if write_recovery_fn is not None:
+            write_recovery_fn({
+                "request_id": request_id,
+                "model": target_model,
+                "state": "in_flight",
+                **latest_binding_ref,
+                "started_at": time.time(),
+            })
+
+        transport = httpx.AsyncHTTPTransport(retries=0)
+        try:
+            pool = getattr(transport, "_pool", None)
+            if pool is not None and hasattr(pool, "_network_backend"):
+                pool._network_backend = _SocketBindingBackend(pool._network_backend, _on_socket_connected)
+        except Exception:
+            pass
+
+        return httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
+            trust_env=False,
+            headers={"User-Agent": "NEXUS-Core/1.0"},
+        )
+
+    def _clear_on_clean_error(
+        self,
+        was_already_managed: bool,
+        target_model: str,
+        clear_recovery_fn: Optional[Callable[[], None]],
+        *,
+        reset_managed: bool = True,
+    ) -> None:
+        if reset_managed and not was_already_managed and self._nexus_managed_model == target_model:
+            self._nexus_managed_model = None
+        if clear_recovery_fn is not None:
+            clear_recovery_fn()
+
+    async def generate_vision_response(
+        self,
+        messages: List[Dict[str, str]],
+        image_bytes: bytes,
+        model_name: str,
+        request_id: str,
+        abort_event: Optional[asyncio.Event] = None,
+        resource_mgr: Optional[Any] = None,
+        write_recovery_fn: Optional[Callable[[Dict[str, Any]], None]] = None,
+        clear_recovery_fn: Optional[Callable[[], None]] = None,
+        mark_sent_fn: Optional[Callable[[], None]] = None,
+        process_inspector: Optional[OllamaProcessInspector] = None,
+        prior_listener: Optional[Dict[str, Any]] = None,
+        temperature: float = 0.2,
+        max_tokens: int = 512,
+        is_explicit_confirmation: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Backend-owned local multimodal vision inference via Ollama `/api/chat`:
+        - Validates model against installed `/api/show` or catalog vision metadata.
+        - Enforces ownership check + post-switch headroom + restoration rollback if needed.
+        - Binds the active loopback TCP peer PID + creation-time worker tree before sending payload bytes.
+        - Durably writes SQLite `in_flight` recovery state BEFORE upstream transmission.
+        - Never exposes tools or shell access; passes bounded `num_ctx`.
+        """
+        inspector = process_inspector or OllamaProcessInspector()
+        spec, _prepared_messages, payload = await self._prepare_vision_execution(
+            messages,
+            image_bytes,
+            model_name,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=False,
+            is_explicit_confirmation=is_explicit_confirmation,
+        )
+        target_model = spec.tag
+
+        if abort_event and abort_event.is_set():
+            raise PreSendCancelledError("Vision request cancelled before acquiring generation reservation.")
+
+        async with self._coordinator.lease(self.provider_id, target_model, operation="vision", allow_nested=True):
+            was_already_managed = (self._nexus_managed_model == target_model)
+            await self._ensure_ownership_checked(
+                target_model,
+                required_ram_gb=spec.min_ram_gb,
+                resource_mgr=resource_mgr,
+            )
+
+            if abort_event and abort_event.is_set():
+                raise PreSendCancelledError("Vision request cancelled prior to upstream transmission.")
+
+            latest_binding: Dict[str, Any] = OllamaProcessInspector._unbound_result("pre_connect")
+            start_time = time.time()
+
+            async with self._build_vision_http_client(
+                inspector=inspector,
+                prior_listener=prior_listener,
+                request_id=request_id,
+                target_model=target_model,
+                write_recovery_fn=write_recovery_fn,
+                mark_sent_fn=mark_sent_fn,
+                latest_binding_ref=latest_binding,
+            ) as client:
+                if abort_event and abort_event.is_set():
+                    if clear_recovery_fn is not None:
+                        clear_recovery_fn()
+                    raise PreSendCancelledError("Vision request cancelled before HTTP transmission.")
+
+                if mark_sent_fn is not None:
+                    mark_sent_fn()
+
+                try:
+                    response = await client.post(f"{self.base_url}/api/chat", json=payload)
+                except httpx.ConnectError as exc:
+                    self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn)
+                    raise ConnectionError(f"Failed to connect to local Ollama on {self.base_url}") from exc
+                except httpx.TimeoutException as exc:
+                    raise TimeoutError("Upstream Ollama vision inference timed out; outcome uncertain.") from exc
+                except httpx.HTTPError as exc:
+                    raise RuntimeError(f"Upstream Ollama transport interrupted ({type(exc).__name__}); outcome uncertain.") from exc
+
+                if response.status_code == 499:
+                    self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
+                    raise UpstreamCancellationConfirmedError("Upstream confirmed inference cancellation.")
+
+                if response.status_code == 404:
+                    self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn)
+                    raise FileNotFoundError(f"Vision model '{target_model}' not found in Ollama.")
+
+                if response.status_code != 200:
+                    self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
+                    raise RuntimeError(f"Ollama returned HTTP {response.status_code}: {response.text[:240]}")
+
+                data = response.json()
+                if data.get("done") is True and data.get("done_reason") == "cancelled":
+                    self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
+                    raise UpstreamCancellationConfirmedError("Upstream returned confirmed cancelled marker.")
+
+            if clear_recovery_fn is not None:
+                clear_recovery_fn()
+
+            reply = (data.get("message", {}) or {}).get("content", "")
+            if not isinstance(reply, str) or not reply.strip():
+                raise EmptyVisionReplyError(
+                    "The local vision model returned an empty response. Try rephrasing your question or retrying."
+                )
+            eval_count = int(data.get("eval_count", 0) or 0)
+            eval_duration = int(data.get("eval_duration", 1) or 1)
+            tps = round(eval_count / (eval_duration / 1e9), 1) if eval_duration > 0 else 0.0
+
+            return {
+                "provider": self.provider_id,
+                "model": target_model,
+                "display_name": spec.display_name,
+                "role": spec.role,
+                "reply": reply,
+                "is_mock_response": False,
+                "request_id": request_id,
+                "binding": latest_binding,
+                "usage": {
+                    "prompt_tokens": int(data.get("prompt_eval_count", 0) or 0),
+                    "completion_tokens": eval_count,
+                    "total_tokens": int(data.get("prompt_eval_count", 0) or 0) + eval_count,
+                    "tokens_per_second": tps,
+                    "duration_seconds": round(time.time() - start_time, 2),
+                },
+            }
+
+    async def stream_vision_response(
+        self,
+        messages: List[Dict[str, str]],
+        image_bytes: bytes,
+        model_name: str,
+        request_id: str,
+        abort_event: Optional[asyncio.Event] = None,
+        resource_mgr: Optional[Any] = None,
+        write_recovery_fn: Optional[Callable[[Dict[str, Any]], None]] = None,
+        clear_recovery_fn: Optional[Callable[[], None]] = None,
+        mark_sent_fn: Optional[Callable[[], None]] = None,
+        process_inspector: Optional[OllamaProcessInspector] = None,
+        prior_listener: Optional[Dict[str, Any]] = None,
+        temperature: float = 0.2,
+        max_tokens: int = 512,
+        is_explicit_confirmation: bool = True,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """
+        Backend-owned streaming multimodal vision inference via Ollama `/api/chat`.
+        Yields `{"event": "token", ...}` deltas and a final `{"event": "done", ...}` summary.
+        Preserves durable SQLite recovery marker if upstream times out, disconnects before `done: true`,
+        or task is interrupted mid-generation.
+        """
+        inspector = process_inspector or OllamaProcessInspector()
+        spec, _prepared_messages, payload = await self._prepare_vision_execution(
+            messages,
+            image_bytes,
+            model_name,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+            is_explicit_confirmation=is_explicit_confirmation,
+        )
+        target_model = spec.tag
+
+        if abort_event and abort_event.is_set():
+            raise PreSendCancelledError("Vision stream cancelled before acquiring generation reservation.")
+
+        async with self._coordinator.lease(self.provider_id, target_model, operation="vision", allow_nested=True):
+            was_already_managed = (self._nexus_managed_model == target_model)
+            await self._ensure_ownership_checked(
+                target_model,
+                required_ram_gb=spec.min_ram_gb,
+                resource_mgr=resource_mgr,
+            )
+
+            if abort_event and abort_event.is_set():
+                raise PreSendCancelledError("Vision stream cancelled prior to upstream transmission.")
+
+            latest_binding: Dict[str, Any] = OllamaProcessInspector._unbound_result("pre_connect")
+            start_time = time.time()
+            chunks: List[str] = []
+            final_meta: Dict[str, Any] = {}
+
+            async with self._build_vision_http_client(
+                inspector=inspector,
+                prior_listener=prior_listener,
+                request_id=request_id,
+                target_model=target_model,
+                write_recovery_fn=write_recovery_fn,
+                mark_sent_fn=mark_sent_fn,
+                latest_binding_ref=latest_binding,
+            ) as client:
+                if abort_event and abort_event.is_set():
+                    if clear_recovery_fn is not None:
+                        clear_recovery_fn()
+                    raise PreSendCancelledError("Vision stream cancelled before HTTP transmission.")
+
+                if mark_sent_fn is not None:
+                    mark_sent_fn()
+
+                try:
+                    async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
+                        if response.status_code == 499:
+                            self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
+                            raise UpstreamCancellationConfirmedError("Upstream confirmed inference cancellation.")
+
+                        if response.status_code == 404:
+                            self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn)
+                            raise FileNotFoundError(f"Vision model '{target_model}' not found in Ollama.")
+
+                        if response.status_code != 200:
+                            err_body = (await response.aread()).decode("utf-8", errors="replace")[:240]
+                            self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
+                            raise RuntimeError(f"Ollama returned HTTP {response.status_code}: {err_body}")
+
+                        async for line in response.aiter_lines():
+                            clean_line = (line or "").strip()
+                            if not clean_line:
+                                continue
+                            try:
+                                chunk = json.loads(clean_line)
+                            except json.JSONDecodeError:
+                                continue
+
+                            if chunk.get("done") is True and chunk.get("done_reason") == "cancelled":
+                                self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
+                                raise UpstreamCancellationConfirmedError("Upstream returned confirmed cancelled marker.")
+
+                            delta = (chunk.get("message") or {}).get("content", "")
+                            if isinstance(delta, str) and delta:
+                                chunks.append(delta)
+                                yield {
+                                    "event": "token",
+                                    "token": delta,
+                                    "done": False,
+                                    "provider": self.provider_id,
+                                    "model": target_model,
+                                    "display_name": spec.display_name,
+                                    "role": spec.role,
+                                    "request_id": request_id,
+                                }
+
+                            if chunk.get("done") is True:
+                                final_meta = chunk
+                                break
+
+                except httpx.ConnectError as exc:
+                    self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn)
+                    raise ConnectionError(f"Failed to connect to local Ollama on {self.base_url}") from exc
+                except httpx.TimeoutException as exc:
+                    raise TimeoutError("Upstream Ollama vision stream timed out; outcome uncertain.") from exc
+                except httpx.HTTPError as exc:
+                    raise RuntimeError(f"Upstream Ollama stream interrupted ({type(exc).__name__}); outcome uncertain.") from exc
+
+            if final_meta.get("done") is not True:
+                # Preserve durable recovery record because upstream stream ended without `done: true`
+                raise RuntimeError("Upstream Ollama vision stream ended without completion confirmation; outcome uncertain.")
+
+            if clear_recovery_fn is not None:
+                clear_recovery_fn()
+
+            full_reply = "".join(chunks)
+            if not full_reply.strip():
+                raise EmptyVisionReplyError(
+                    "The local vision model returned an empty response. Try rephrasing your question or retrying."
+                )
+
+            eval_count = int(final_meta.get("eval_count", 0) or 0)
+            eval_duration = int(final_meta.get("eval_duration", 1) or 1)
+            tps = round(eval_count / (eval_duration / 1e9), 1) if eval_duration > 0 else 0.0
+
+            yield {
+                "event": "done",
+                "token": "",
+                "done": True,
+                "provider": self.provider_id,
+                "model": target_model,
+                "display_name": spec.display_name,
+                "role": spec.role,
+                "reply": full_reply,
+                "is_mock_response": False,
+                "request_id": request_id,
+                "binding": latest_binding,
+                "usage": {
+                    "prompt_tokens": int(final_meta.get("prompt_eval_count", 0) or 0),
+                    "completion_tokens": eval_count,
+                    "total_tokens": int(final_meta.get("prompt_eval_count", 0) or 0) + eval_count,
+                    "tokens_per_second": tps,
+                    "duration_seconds": round(time.time() - start_time, 2),
+                },
+            }

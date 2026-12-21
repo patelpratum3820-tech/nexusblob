@@ -2,6 +2,14 @@
 
 All notable changes to the NEXUS architecture and codebase are documented here.
 
+## [v1.5.0] - 2026-12-12 (Phases 3, 4 & 5 Complete)
+### Added
+- **Phase 5 Performance & Release Packaging**: Added live embedded GGUF benchmark suite (`benchmarks/run_phase5_regression.py` -> `phase5_hardware_report.md`: `qwen2.5:0.5b` 50.90 tok/s, `gemma3:1b` 29.40 tok/s, `qwen2.5-coder:1.5b` 25.70 tok/s, `qwen2.5:3b` 12.80 tok/s), E2E regression suite (`test_phase5_e2e_regression.py`), unified `scripts/build_release.ps1` release build gate, and `electron-builder` manifest in `desktop/package.json`.
+- **Phase 4B Restricted Windows UI Automation (`uia_agent.py`)**: Native `win32gui` + `win32process` + `IUIAutomation` window enumeration/inspection (`/api/actions/desktop/*`), double-verified `(HWND + PID + executable_path)` binding before execution, password redaction, and `ui_tree` data quarantine.
+- **Phase 4A Transactional File Organizer & 24h Undo (`Migration 0010`)**: `action_undo_log` schema, `Preview -> Approve -> Verify -> Commit -> 24h Undo` scoped to allowlisted user folders (`Downloads`, `Desktop`, `Documents`, `Pictures`, `Videos`, `Music`), natural chat organizer commands, and one-click Undo UI in `ActionLogView.tsx`.
+- **Phase 3 Offline Push-to-Talk Voice (`backend/app/services/voice/`, `usePushToTalk.ts`)**: `Alt+Shift+V` & UI Mic Push-to-Talk (`faster-whisper` INT8 + stdlib WAV decoder), `pywin32` SAPI5 TTS with instant barge-in `/api/voice/stop`, `GrokBlob` speaking pulse, chat Read Aloud, and Voice Settings card.
+- **v1.2 Resource Scaling & Priority**: Settings-first task routing priority, CPU/RAM fallback notices with mute toggle, and hardware-scaled RAM limit sliders/presets matching detected host physical RAM.
+
 ## [Phase 2.4.2] - 2026-11-27
 ### Added
 - `SharedGenerationCoordinator` (`backend/app/services/ai/coordinator.py`) shared across `AIProviderFactory`, `OllamaAIProvider`, and `MockAIProvider` to enforce a single process-wide generation/model-management lock.

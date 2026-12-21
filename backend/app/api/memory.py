@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from app.core.scrubber import SecretDetectedError
 from app.services.embeddings import generate_local_embedding, index_text_safely
 from app.services.memory import MemoryService
+from app.services.timeline import record_timeline_event
 
 router = APIRouter(prefix="/api/memory", tags=["Memory"])
 service = MemoryService()
@@ -91,6 +92,15 @@ async def add_memory(req: MemoryCreateRequest):
         res["indexed_semantic"] = bool(idx_res.get("indexed"))
     except Exception:
         res["indexed_semantic"] = False
+    record_timeline_event(
+        event_type="memory_add",
+        action="save_memory",
+        target=req.key,
+        result=f"Saved in {req.category}",
+        undoable=True,
+        undo_kind="memory_create",
+        undo_ref=res["id"],
+    )
     return res
 
 

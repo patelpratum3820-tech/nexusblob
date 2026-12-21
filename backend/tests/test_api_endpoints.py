@@ -120,6 +120,25 @@ class TestAPIEndpoints(unittest.TestCase):
         self.assertEqual(approve.status_code, 200)
         self.assertEqual(approve.json()["new_state"], "active")
 
+    def test_project_advisor_plan_compare_and_followup(self):
+        res = self.client.post(
+            "/api/projects/advise",
+            json={
+                "idea": "Build a multi-vendor e-commerce store",
+                "answers": {"q_team_timeline": "Solo dev · Launch MVP in 2 weeks"},
+                "follow_up_question": "Which option is better for zero budget?",
+                "use_ai": False,
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(len(body["options"]), 3)
+        self.assertGreaterEqual(len(body["clarifying_questions"]), 3)
+        self.assertIn("winner_name", body["recommendation"])
+        self.assertIn("why_better", body["recommendation"])
+        self.assertGreaterEqual(len(body["step_by_step_plan"]), 3)
+        self.assertTrue(body["follow_up_answer"])
+
     def test_ai_provider_simulation(self):
         # Hardware inspect
         hw = self.client.get("/api/ai/hardware")
@@ -139,6 +158,18 @@ class TestAPIEndpoints(unittest.TestCase):
             )
         self.assertEqual(chat.status_code, 200)
         self.assertIn("NEXUS", chat.json()["reply"])
+
+        sanitized = api_ai_provider._sanitize_chat_history_for_llm([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "[Notice: CPU utilization too high (100.0% > limit 75.0%).]"},
+            {"role": "assistant", "content": "[Inference error: HTTP 500]"},
+            {"role": "assistant", "content": "[Stopped]"},
+            {"role": "user", "content": "hello now"},
+        ])
+        self.assertEqual(
+            sanitized,
+            [{"role": "user", "content": "hi"}, {"role": "user", "content": "hello now"}],
+        )
 
 
 if __name__ == "__main__":

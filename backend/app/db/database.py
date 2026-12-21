@@ -101,3 +101,77 @@ def set_setting(key: str, value: str) -> bool:
             return True
     except Exception:
         return False
+
+
+RECOVERY_UPSTREAM_SETTING_KEY = "coordinator_active_upstream_json"
+
+
+def read_recovery_record_strict() -> Optional[Dict[str, Any]]:
+    """
+    Strictly read persisted upstream recovery marker without swallowing SQLite or JSON errors.
+    Raises RuntimeError/sqlite3.Error on any failure so startup recovery can fail closed.
+    """
+    import json
+
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            "SELECT value FROM system_settings WHERE key = ?",
+            (RECOVERY_UPSTREAM_SETTING_KEY,),
+        )
+        row = cursor.fetchone()
+    if not row or row["value"] is None or str(row["value"]).strip() == "":
+        return None
+    parsed = json.loads(str(row["value"]))
+    if not isinstance(parsed, dict):
+        raise ValueError("Corrupt upstream recovery record: expected JSON object.")
+    return parsed
+
+
+def write_recovery_record_strict(record: Dict[str, Any]) -> None:
+    """
+    Durably persist upstream recovery state using synchronous WAL transaction commit.
+    Raises on any SQLite failure so caller aborts before transmitting upstream inference.
+    """
+    import json
+
+    payload = json.dumps(record, separators=(",", ":"))
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        conn.execute("PRAGMA synchronous = FULL;")
+        cursor.execute(
+            """
+            INSERT INTO system_settings (key, value, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (RECOVERY_UPSTREAM_SETTING_KEY, payload),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def clear_recovery_record_strict() -> None:
+    """Durably remove upstream recovery state strictly after verified completion/cancellation."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        conn.execute("PRAGMA synchronous = FULL;")
+        cursor.execute(
+            "DELETE FROM system_settings WHERE key = ?",
+            (RECOVERY_UPSTREAM_SETTING_KEY,),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()

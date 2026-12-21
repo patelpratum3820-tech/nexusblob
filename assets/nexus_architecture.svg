@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 700" width="100%" height="100%">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0E14"/>
+      <stop offset="55%" stop-color="#101620"/>
+      <stop offset="100%" stop-color="#080B10"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="6%" r="55%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1280" height="700" rx="22" fill="url(#bg)"/>
+  <rect width="1280" height="700" rx="22" fill="url(#topGlow)"/>
+
+  <!-- Subtle Grid -->
+  <g stroke="#CBD5E1" stroke-width="1" opacity="0.03">
+    <line x1="0" y1="140" x2="1280" y2="140"/>
+    <line x1="0" y1="280" x2="1280" y2="280"/>
+    <line x1="0" y1="420" x2="1280" y2="420"/>
+    <line x1="0" y1="560" x2="1280" y2="560"/>
+    <line x1="320" y1="0" x2="320" y2="700"/>
+    <line x1="640" y1="0" x2="640" y2="700"/>
+    <line x1="960" y1="0" x2="960" y2="700"/>
+  </g>
+
+  <!-- Title Header -->
+  <text x="640" y="48" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="800" fill="#F8FAFC" letter-spacing="0.4">NexusBlob System Architecture</text>
+  <text x="640" y="72" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="11.5" fill="#7DD3FC">Local-First Loopback (127.0.0.1) · Zero Cloud Telemetry · Single-Model Residence</text>
+
+  <!-- Layer 1: UI Layer -->
+  <g transform="translate(56, 102)">
+    <rect width="1168" height="114" rx="18" fill="#131924" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="1.2"/>
+    <text x="20" y="24" font-family="ui-monospace, Consolas, monospace" font-size="10.5" font-weight="700" fill="#7DD3FC" letter-spacing="1.2">1 · DESKTOP UI LAYER (REACT 19 + ELECTRON · LIGHT &amp; DARK SPATIAL GLASS)</text>
+
+    <rect x="20" y="38" width="368" height="60" rx="12" fill="#1A2230" stroke="#CBD5E1" stroke-opacity="0.16"/>
+    <text x="36" y="62" font-family="-apple-system, sans-serif" font-size="13" font-weight="700" fill="#F8FAFC">NexusBlob Workspace</text>
+    <text x="36" y="82" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Today · Chat &amp; Revisions · Projects · Tabbed Settings</text>
+
+    <rect x="404" y="38" width="360" height="60" rx="12" fill="#1A2230" stroke="#38BDF8" stroke-opacity="0.32"/>
+    <text x="420" y="62" font-family="-apple-system, sans-serif" font-size="13" font-weight="700" fill="#E0F2FE">MINI BLOB Companion (Ctrl+Shift+M)</text>
+    <text x="420" y="82" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Quick Command · Quick See Screen · Theme Sync</text>
+
+    <rect x="780" y="38" width="368" height="60" rx="12" fill="#1A2230" stroke="#CBD5E1" stroke-opacity="0.16"/>
+    <text x="796" y="62" font-family="-apple-system, sans-serif" font-size="13" font-weight="700" fill="#F8FAFC">Voice Studio (Alt+Shift+V)</text>
+    <text x="796" y="82" font-family="-apple-system, sans-serif" font-size="11" fill="#94A3B8">Push-to-Talk STT · Transcript · Ask AI &amp; Speak</text>
+  </g>
+
+  <!-- Arrows Layer 1 -> Layer 2 -->
+  <line x1="260" y1="216" x2="260" y2="246" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="640" y1="216" x2="640" y2="246" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="1020" y1="216" x2="1020" y2="246" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Layer 2: Electron Security & Process Boundary -->
+  <g transform="translate(56, 250)">
+    <rect width="1168" height="98" rx="18" fill="#111824" stroke="#34D399" stroke-opacity="0.32" stroke-width="1.2"/>
+    <text x="20" y="24" font-family="ui-monospace, Consolas, monospace" font-size="10.5" font-weight="700" fill="#6EE7B7" letter-spacing="1.2">2 · ELECTRON SECURITY &amp; LIFECYCLE BOUNDARY (SANDBOX + CONTEXT ISOLATION)</text>
+
+    <rect x="20" y="36" width="368" height="48" rx="12" fill="#16202C" stroke="#34D399" stroke-opacity="0.22"/>
+    <text x="36" y="57" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#ECFDF5">Trusted IPC (preload.ts / main.ts)</text>
+    <text x="36" y="73" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#94A3B8">isTrustedRendererFrame · RAM CaptureStaging</text>
+
+    <rect x="404" y="36" width="360" height="48" rx="12" fill="#16202C" stroke="#34D399" stroke-opacity="0.22"/>
+    <text x="420" y="57" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#ECFDF5">ProcessManager (Owned PIDs)</text>
+    <text x="420" y="73" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#94A3B8">FastAPI + On-Demand Managed Ollama</text>
+
+    <rect x="780" y="36" width="368" height="48" rx="12" fill="#16202C" stroke="#34D399" stroke-opacity="0.22"/>
+    <text x="796" y="57" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#ECFDF5">Auth Middleware (:8765)</text>
+    <text x="796" y="73" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#94A3B8">X-NEXUS-Token · HostValidation (127.0.0.1)</text>
+  </g>
+
+  <!-- Arrows Layer 2 -> Layer 3 -->
+  <line x1="260" y1="348" x2="260" y2="378" stroke="#34D399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="640" y1="348" x2="640" y2="378" stroke="#34D399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="1020" y1="348" x2="1020" y2="378" stroke="#34D399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- Layer 3: FastAPI Core Services -->
+  <g transform="translate(56, 382)">
+    <rect width="1168" height="122" rx="18" fill="#131924" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="1.2"/>
+    <text x="20" y="24" font-family="ui-monospace, Consolas, monospace" font-size="10.5" font-weight="700" fill="#7DD3FC" letter-spacing="1.2">3 · FASTAPI CORE SERVICES (PYTHON 3.11+ · 127.0.0.1:8765)</text>
+
+    <rect x="20" y="40" width="272" height="66" rx="12" fill="#1A2230" stroke="#CBD5E1" stroke-opacity="0.16"/>
+    <text x="34" y="65" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#F8FAFC">Level 2 Action Router</text>
+    <text x="34" y="83" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Allowlisted apps/URLs, YouTube</text>
+    <text x="34" y="96" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Plan cards &amp; 24h Undo</text>
+
+    <rect x="306" y="40" width="272" height="66" rx="12" fill="#1A2230" stroke="#38BDF8" stroke-opacity="0.28"/>
+    <text x="320" y="65" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#E0F2FE">AIProviderFactory + Lease</text>
+    <text x="320" y="83" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">SharedGenerationCoordinator</text>
+    <text x="320" y="96" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Auto/Manual &amp; Vision Stream</text>
+
+    <rect x="592" y="40" width="272" height="66" rx="12" fill="#1A2230" stroke="#34D399" stroke-opacity="0.25"/>
+    <text x="606" y="65" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#ECFDF5">ResourceManager Guard</text>
+    <text x="606" y="83" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Win32 Telemetry · ≤80% CPU</text>
+    <text x="606" y="96" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Hardware-scaled RAM floor</text>
+
+    <rect x="878" y="40" width="270" height="66" rx="12" fill="#1A2230" stroke="#CBD5E1" stroke-opacity="0.16"/>
+    <text x="892" y="65" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#F8FAFC">SQLite WAL (v10)</text>
+    <text x="892" y="83" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">FTS5 Chat · Branch Revisions</text>
+    <text x="892" y="96" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Scrubbed Memory · action_logs</text>
+  </g>
+
+  <!-- Arrows Layer 3 -> Layer 4 -->
+  <line x1="260" y1="504" x2="260" y2="534" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="640" y1="504" x2="640" y2="534" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="1020" y1="504" x2="1020" y2="534" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Layer 4: Local Runtimes -->
+  <g transform="translate(56, 538)">
+    <rect width="1168" height="106" rx="18" fill="#101620" stroke="#CBD5E1" stroke-opacity="0.22" stroke-width="1.2"/>
+    <text x="20" y="24" font-family="ui-monospace, Consolas, monospace" font-size="10.5" font-weight="700" fill="#BAE6FD" letter-spacing="1.2">4 · LOCAL EXECUTION &amp; INFERENCE RUNTIMES ($0 · OFFLINE-CAPABLE)</text>
+
+    <rect x="20" y="38" width="272" height="52" rx="12" fill="#17202E" stroke="#38BDF8" stroke-opacity="0.32"/>
+    <text x="34" y="60" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#E0F2FE">Ollama (:11434 · Managed)</text>
+    <text x="34" y="77" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#94A3B8">gemma3 · qwen2.5 · moondream</text>
+
+    <rect x="306" y="38" width="272" height="52" rx="12" fill="#17202E" stroke="#CBD5E1" stroke-opacity="0.16"/>
+    <text x="320" y="60" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#F8FAFC">Embedded llama-server</text>
+    <text x="320" y="77" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#94A3B8">Standalone GGUF Text Fallback</text>
+
+    <rect x="592" y="38" width="272" height="52" rx="12" fill="#17202E" stroke="#CBD5E1" stroke-opacity="0.16"/>
+    <text x="606" y="60" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#F8FAFC">Local Voice Engine</text>
+    <text x="606" y="77" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#94A3B8">faster-whisper STT · SAPI5 TTS</text>
+
+    <rect x="878" y="38" width="270" height="52" rx="12" fill="#17202E" stroke="#34D399" stroke-opacity="0.25"/>
+    <text x="892" y="60" font-family="-apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#ECFDF5">Safe OS Execution</text>
+    <text x="892" y="77" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#94A3B8">shell=False · Allowlist Only</text>
+  </g>
+</svg>

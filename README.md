@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="./assets/banner.svg" alt="NEXUS Banner" width="100%" />
+<img src="./assets/banner.svg" alt="NexusBlob Banner" width="100%" />
 
 <br/><br/>
 
-<img src="./assets/logo.svg" alt="NEXUS Logo" width="80" height="80" />
+<img src="./assets/logo.svg" alt="NexusBlob Logo" width="80" height="80" />
 
-# NEXUS
+# NexusBlob
 
 **Local-First AI Desktop Workspace with Safe PC Actions & Real-Time Hardware Guardrails**
 
@@ -14,11 +14,12 @@
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20(:8765)-green.svg)](https://fastapi.tiangolo.com/)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB.svg)](https://react.dev/)
-[![Tests: 131 Passing](https://img.shields.io/badge/Tests-131%2F131%20Passing-brightgreen.svg)](docs/TESTING.md)
+[![Tests: 249 Backend · 5 Frontend · 5 Desktop](https://img.shields.io/badge/Tests-259%20Passing-brightgreen.svg)](docs/TESTING.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 <br/>
 
-<img src="./assets/nexus_showcase.jpg" alt="NEXUS Workspace & Mini Dynamic Island Showcase" width="100%" />
+<img src="./assets/nexus_showcase.svg" alt="NexusBlob Spatial Glass Workspace & MINI BLOB Showcase" width="100%" />
 
 </div>
 
@@ -26,12 +27,12 @@
 
 ## Overview
 
-**NEXUS** is an Obsidian-themed, local-first personal AI desktop workspace engineered to run small language models locally and execute allowlisted OS actions safely without saturating host hardware.
+**NexusBlob** (formerly NEXUS) is a Luminous Spatial Glass (Light & Dark), local-first personal AI desktop workspace engineered to run small language and vision models locally on consumer laptops and execute allowlisted OS actions safely without saturating host hardware.
 
-Instead of blindly forwarding action commands to an unconstrained chat model or saturating laptop memory, NEXUS puts a deterministic **Level 2 Action Router**, a **Win32 Hardware Admission Guard**, and **per-launch `X-NEXUS-Token` IPC security** ahead of local model inference (`Ollama` or standalone `llama-server` GGUF).
+Instead of blindly forwarding action commands to an unconstrained chat model or saturating laptop memory, NexusBlob puts a deterministic **Level 2 Action Router**, a **Win32 Hardware Admission Guard**, and **per-launch `X-NEXUS-Token` IPC security** ahead of local model inference (`Ollama` or standalone `llama-server` GGUF).
 
-- **Full Desktop Workspace (`NEXUS.exe`)**: Streaming chat with FTS5 searchable history, multi-model switcher, Projects + read-only folder inspection, Permissioned Research, Visible Memory with Secret Scrubber, Notes & Due Reminders, and the **Actions Log**.
-- **Grok-Style Mini Dynamic Island (`Alt+Space`)**: Compact top-center obsidian companion pill with eye-tracking orb animations, quick commands, clipboard helper, and clean dismiss controls (`X` closes cleanly, never orphaned on main window exit).
+- **Full Desktop Workspace (`NexusBlob` / Electron)**: `Today | Chat | Voice | Projects | Settings` top bar, streaming chat with SQLite FTS5 searchable history, **Conversation Revisions & Branching**, multi-model switcher & criteria task router, **Developer Project Planner & Option Advisor** + read-only code folder helper, Light/Dark Spatial Glass themes, single-column tabbed **Settings** (`General | AI & Hardware | Mini Blob & Voice | Integrations`), and access to **Action Log (with 24h Undo)**, **Visible Memory & Reminders**, **Approved Routines**, **Voice Studio** (with Audio → Text transcript & direct **`Ask AI & Speak`**), **Email Notifier (metadata-only)**, and **Permissioned Research**.
+- **Floating Companion (`MINI BLOB`, `Ctrl+Shift+M` / `Alt+Space`)**: Compact Spatial Glass floating orb synced live to Light/Dark theme, **Quick Command** bar (`open youtube`, `play lofi on youtube`, etc.), one-click **Quick See Screen** capture with explicit user confirmation, automatic on-demand local Ollama startup for vision (`POST /api/ai/vision/stream`), collapsible **Options** panel, retention modes (`Single Turn` / `Keep Until Cleared` / `5-Min Auto-Clear`), and 1-click **"Send to Chat"** contextual handoff.
 
 ---
 
@@ -40,55 +41,63 @@ Instead of blindly forwarding action commands to an unconstrained chat model or 
 - **Safe Level 2 PC Action Layer**: Deterministic + typo-tolerant router (`"open crome"`, `"file exploreer kholo"`, `"open crome and type youtub"`) runs *before* LLM chat. Allowlisted local apps/folders launch via `subprocess.Popen(..., shell=False)` and log to SQLite (`action_logs`). Multi-step/web tasks stage one **Approve / Edit / Deny** card per plan (`https://` only), and Level 3+ actions (typing, clicking, deleting, emailing) refuse cleanly in one line without falling back to hallucinated chat.
 - **Prompt-Injection Defense & Token Auth**: Actions execute strictly for direct `user_typed` UI input (`attached_context`, web pages, files, and memory never trigger actions). Every backend route requires `X-NEXUS-Token` and passes `HostValidationMiddleware` on `127.0.0.1:8765`.
 - **Hardware Safety Floor**: Enforces a minimum $2.0\text{ GB}$ free RAM reserve and $\le 80\%$ CPU ceiling via Win32 APIs before admitting any inference request, with Single-Model Residence coordination.
-- **SQLite WAL + Versioned Migrations (`v7`)**: Automatic WAL pre-migration backups (`PRAGMA user_version`), FTS5 full-text message search, visible Memory Store guarded by regex secret scrubbing, and bounded retention caps.
+- **SQLite WAL + Versioned Migrations (`v10`)**: Automatic WAL pre-migration backups (`PRAGMA user_version`), FTS5 full-text message search, visible Memory Store + embeddings guarded by secret scrubbing, action/undo logs, and bounded retention caps.
 - **Dual Local Inference Backends**: Supports external Ollama (`127.0.0.1:11434`), standalone embedded `llama-server` GGUF inference, and an automatic `MockAIProvider` fallback when offline.
+
+### Security & Privacy Notice
+> No software or local AI system is hacker-proof. Always keep **Windows, Ollama/model runtimes, Python/Node dependencies, and NexusBlob updated**, and review every Action Plan, File Organization preview, and Research approval card before confirming. See [`PRIVACY.md`](PRIVACY.md) and [`SECURITY.md`](SECURITY.md) for what runs locally vs. what requires explicit approval.
 
 ---
 
 ## System Architecture
 
 <div align="center">
-  <img src="./assets/nexus_architecture.jpg" alt="NEXUS Core System Architecture" width="100%" />
+  <img src="./assets/nexus_architecture.svg" alt="NexusBlob Core System Architecture" width="100%" />
 </div>
 
 ```mermaid
 flowchart TB
-    subgraph UI ["Desktop & UI Layer (Electron + React 19)"]
-        Workspace["NEXUS Workspace<br/>(Chat, Plan Cards, Projects, Research, Actions, Memory)"]
-        Island["Mini Dynamic Island<br/>(Grok Blob Overlay, Quick Commands, Alt+Space)"]
+    subgraph UI ["Desktop & UI Layer (Electron + React 19 · Light & Dark Spatial Glass)"]
+        Workspace["NexusBlob Workspace<br/>(Today, Chat & Revisions, Projects, Tabbed Settings)"]
+        Blob["MINI BLOB Companion (Ctrl+Shift+M)<br/>(Quick Command, Quick See Screen, Theme Sync)"]
+        Voice["Voice Studio (Alt+Shift+V)<br/>(Push-to-Talk STT, Transcript, Ask AI & Speak)"]
     end
 
     subgraph IPC ["Electron Main Shell & Security Boundary"]
-        MainProc["Electron Main (main.ts)<br/>Strict Mutual Visibility & Clean Quit"]
-        ProcMgr["ProcessManager<br/>Owned Backend PID Registry"]
+        MainProc["Electron Main (main.ts)<br/>isTrustedRendererFrame · RAM CaptureStaging"]
+        ProcMgr["ProcessManager (Owned PIDs)<br/>FastAPI + On-Demand Managed Ollama"]
         Auth["X-NEXUS-Token + HostValidationMiddleware<br/>(127.0.0.1:8765)"]
     end
 
     subgraph Backend ["FastAPI Core Services (:8765)"]
-        ActionRouter["Level 2 Action Router<br/>Typo + Hinglish + Stage B JSON Validator"]
-        ResMgr["ResourceManager<br/>Win32 Telemetry (<=80% CPU, >=2GB Free RAM)"]
-        DB["SQLite WAL Storage (v7)<br/>FTS5 History, Memory Scrubber, Notes, action_logs"]
-        Coordinator["AIProviderFactory + Generation Coordinator"]
+        ActionRouter["Level 2 Action Router<br/>Allowlisted Apps/URLs, Plan Cards & 24h Undo"]
+        ResMgr["ResourceManager Guard<br/>Win32 Telemetry (<=80% CPU, >=2GB Free RAM)"]
+        DB["SQLite WAL Storage (v10)<br/>FTS5 History, Revisions, Scrubbed Memory, action_logs"]
+        Coordinator["AIProviderFactory + SharedGenerationCoordinator<br/>Auto/Manual Routing & Streaming Vision"]
     end
 
-    subgraph Runtime ["Local Execution & Inference"]
-        Ollama["Ollama Daemon (:11434)<br/>Gemma 3:1B / Qwen 2.5 Coder 1.5B / Phi-4-mini"]
-        Embedded["Embedded llama-server<br/>Standalone GGUF Fallback"]
+    subgraph Runtime ["Local Execution & Inference ($0 · Offline-Capable)"]
+        Ollama["Ollama Daemon (:11434 · Managed)<br/>gemma3 · qwen2.5 · qwen2.5-coder · moondream"]
+        Embedded["Embedded llama-server<br/>Standalone GGUF Text Fallback"]
+        VoiceEng["Local Voice Engine<br/>faster-whisper STT · SAPI5 TTS"]
         OSExec["Safe OS Execution<br/>shell=False Popen, Allowlisted Apps/Folders & HTTPS"]
     end
 
     Workspace -->|HTTPS / SSE + X-NEXUS-Token| Auth
-    Island -->|HTTPS / SSE + X-NEXUS-Token| Auth
+    Blob -->|Trusted IPC (Token in Main)| Auth
+    Voice -->|HTTPS + X-NEXUS-Token| Auth
     MainProc --> ProcMgr
-    ProcMgr -->|Spawns & tracks owned PID| Auth
+    ProcMgr -->|Spawns & tracks owned PIDs| Auth
+    ProcMgr -->|Starts on-demand for Vision| Ollama
     Auth --> ActionRouter
     Auth --> ResMgr
     Auth --> Coordinator
-    ActionRouter -->|Local Apps/Folders & Browser URLs| OSExec
-    ActionRouter -->|Audit Trail| DB
+    ActionRouter -->|Allowlisted Apps & URLs| OSExec
+    ActionRouter -->|Audit & Undo Trail| DB
     Coordinator --> DB
     Coordinator --> Ollama
     Coordinator --> Embedded
+    Voice -->|Offline Audio| VoiceEng
 ```
 
 Detailed architectural blueprints, lifecycle state machines, and IPC contracts are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -120,9 +129,9 @@ nexus/
 │   ├── app/
 │   │   ├── api/                     # actions, ai_provider, conversations, memory, notes, projects, research, resources, workspace
 │   │   ├── core/                    # Security middlewares (X-NEXUS-Token, Host guard) & config
-│   │   ├── db/migrations/           # Sequential PRAGMA user_version migrations (0001..0007)
-│   │   └── services/                # Level 2 Action Layer, AI Providers (Ollama / llama-server / Mock), ResourceManager, Scrubber
-│   └── tests/                       # 131 automated unit & integration tests (isolated temp DBs)
+│   │   ├── db/migrations/           # Sequential PRAGMA user_version migrations (0001..0010)
+│   │   └── services/                # Level 2 Action Layer, AI Providers (Ollama / llama-server / Mock), ResourceManager, Voice, Scrubber
+│   └── tests/                       # 177 automated unit & integration tests (isolated temp DBs)
 ├── desktop/                         # Electron main process, ProcessManager & typed preload IPC bridge
 ├── frontend/                        # React 19 + Vite + TypeScript Obsidian UI + Dynamic Island
 ├── docs/                            # System architecture, security design, API & hardware specs
@@ -171,13 +180,15 @@ Then launch via **`NEXUS.exe`** (or run `create_desktop_shortcut.ps1` to pin NEX
 ## Running Test Suites
 
 ```bash
-# Backend unit and integration suite (131 tests, isolated from backend/data/nexus.db)
+# Backend unit and integration suite (177 tests, isolated from backend/data/nexus.db)
 python -m unittest discover -s backend/tests -p "test_*.py" -v
 
-# Frontend production TypeScript & Vite build
+# Frontend TypeScript check, unit tests (5 tests), and Vite build
+npm --prefix frontend test
 npm --prefix frontend run build
 
-# Electron TypeScript build
+# Electron TypeScript tests (2 tests) and build
+npm --prefix desktop test
 npm --prefix desktop run build
 ```
 
@@ -198,6 +209,8 @@ npm --prefix desktop run build
 
 ---
 
-## License
+## License & Privacy
 
-This project evaluates between the **MIT License** and **Apache License 2.0**. See `ROADMAP.md` and `SECURITY.md` for governance details.
+Licensed under the **MIT License** — see [`LICENSE`](LICENSE). Copyright (c) 2026 nexusblob.
+
+Privacy guarantees and local-storage boundaries are documented in [`PRIVACY.md`](PRIVACY.md).
