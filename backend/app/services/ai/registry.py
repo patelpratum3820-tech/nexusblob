@@ -4,7 +4,7 @@ Centralizes supported model metadata, role classification, RAM admission floors,
 system prompt routing, and strict chat allowlist enforcement.
 """
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_CHAT_MODEL = "gemma3:1b"
 
