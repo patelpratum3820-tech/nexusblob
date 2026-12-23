@@ -42,6 +42,17 @@ export interface NexusIPCBridge {
     }>;
     copyGgufModel: (sourcePath: string) => Promise<{ fileName?: string; destPath?: string; error?: string }>;
   };
+  overlay: {
+    show: () => void;
+    hide: () => void;
+    update: (payload: {
+      mode?: 'observing' | 'controlling' | 'stopped' | 'approval';
+      text?: string;
+      box?: { x: number; y: number; width: number; height: number; label?: string } | null;
+      click?: { x: number; y: number };
+    }) => void;
+    onUpdate: (callback: (payload: any) => void) => () => void;
+  };
   companion: {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
@@ -128,6 +139,18 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     importGgufModel: () => ipcRenderer.invoke('dialog:import-gguf'),
     scanGgufModels: () => ipcRenderer.invoke('system:scan-gguf-models'),
     copyGgufModel: (sourcePath: string) => ipcRenderer.invoke('system:copy-gguf-model', sourcePath),
+  },
+  overlay: {
+    show: () => ipcRenderer.send('overlay:show'),
+    hide: () => ipcRenderer.send('overlay:hide'),
+    update: (payload: any) => ipcRenderer.send('overlay:update', payload),
+    onUpdate: (callback: (payload: any) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
+      ipcRenderer.on('overlay:state-update', listener);
+      return () => {
+        ipcRenderer.removeListener('overlay:state-update', listener);
+      };
+    },
   },
   companion: {
     onStateChange: (callback: (state: any) => void) => {

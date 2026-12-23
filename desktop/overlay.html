@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexusBlob Desktop Overlay</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: transparent;
+      pointer-events: none;
+      user-select: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #status-pill {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.86);
+      color: #f8fafc;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      font-size: 12.5px;
+      font-weight: 600;
+      backdrop-filter: blur(12px);
+    }
+    #status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #38bdf8;
+    }
+    #status-pill.controlling #status-dot { background: #22c55e; }
+    #status-pill.stopped #status-dot { background: #ef4444; }
+    #status-pill.approval #status-dot { background: #f59e0b; }
+    #esc-hint {
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #e2e8f0;
+    }
+    #target-box {
+      position: fixed;
+      display: none;
+      border: 2px solid #38bdf8;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.1);
+      box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.35);
+      transition: all 120ms ease-out;
+    }
+    #target-label {
+      position: absolute;
+      top: -22px;
+      left: 0;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: #0284c7;
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    #click-ripple {
+      position: fixed;
+      width: 36px;
+      height: 36px;
+      margin-left: -18px;
+      margin-top: -18px;
+      border-radius: 50%;
+      border: 2.5px solid #22c55e;
+      background: rgba(34, 197, 94, 0.18);
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(0.4);
+    }
+    @keyframes nx-ripple {
+      0% { opacity: 0.95; transform: scale(0.35); }
+      100% { opacity: 0; transform: scale(1.6); }
+    }
+    #click-ripple.active {
+      animation: nx-ripple 480ms ease-out forwards;
+    }
+  </style>
+</head>
+<body>
+  <div id="status-pill">
+    <span id="status-dot"></span>
+    <span id="status-text">Observing screen...</span>
+    <span id="esc-hint">ESC to Stop</span>
+  </div>
+  <div id="target-box"><span id="target-label"></span></div>
+  <div id="click-ripple"></div>
+
+  <script>
+    const pill = document.getElementById('status-pill');
+    const statusText = document.getElementById('status-text');
+    const targetBox = document.getElementById('target-box');
+    const targetLabel = document.getElementById('target-label');
+    const ripple = document.getElementById('click-ripple');
+
+    if (window.nexusAPI && window.nexusAPI.overlay && window.nexusAPI.overlay.onUpdate) {
+      window.nexusAPI.overlay.onUpdate((payload) => {
+        if (!payload) return;
+        if (payload.mode) {
+          pill.className = payload.mode;
+          pill.style.display = 'inline-flex';
+        }
+        if (typeof payload.text === 'string' && payload.text) {
+          statusText.textContent = payload.text;
+          pill.style.display = 'inline-flex';
+        }
+        if (payload.box && typeof payload.box.x === 'number') {
+          targetBox.style.left = payload.box.x + 'px';
+          targetBox.style.top = payload.box.y + 'px';
+          targetBox.style.width = Math.max(8, payload.box.width || 40) + 'px';
+          targetBox.style.height = Math.max(8, payload.box.height || 24) + 'px';
+          targetLabel.textContent = payload.box.label || 'Target';
+          targetBox.style.display = 'block';
+        } else if (payload.box === null) {
+          targetBox.style.display = 'none';
+        }
+        if (payload.click && typeof payload.click.x === 'number') {
+          ripple.style.left = payload.click.x + 'px';
+          ripple.style.top = payload.click.y + 'px';
+          ripple.classList.remove('active');
+          void ripple.offsetWidth;
+          ripple.classList.add('active');
+        }
+      });
+    }
+  </script>
+</body>
+</html>

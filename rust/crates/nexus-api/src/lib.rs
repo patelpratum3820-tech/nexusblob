@@ -8,6 +8,7 @@
 //! - `GET /api/system/health`
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
+pub mod adaptive_planner;
 pub mod orchestrator;
 pub mod recovery;
 pub mod safety_gateway;
@@ -1224,6 +1225,62 @@ async fn computer_wait_window(
     }
 }
 
+fn default_user_typed_string() -> String {
+    "user_typed".to_string()
+}
+
+#[derive(Deserialize)]
+struct PlannerValidateRequest {
+    plan_json: String,
+    user_task: String,
+    #[serde(default = "default_user_typed_string")]
+    input_source: String,
+    #[serde(default)]
+    explicit_fresh_approval: bool,
+}
+
+#[derive(Deserialize)]
+struct PlannerReplayRequest {
+    #[serde(default)]
+    params: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    user_task: String,
+    #[serde(default = "default_user_typed_string")]
+    input_source: String,
+    #[serde(default)]
+    explicit_fresh_approval: bool,
+}
+
+async fn planner_validate(Json(req): Json<PlannerValidateRequest>) -> Response {
+    match adaptive_planner::validate_plan_json(
+        &req.plan_json,
+        &req.user_task,
+        &req.input_source,
+        req.explicit_fresh_approval,
+    ) {
+        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn planner_replay(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<PlannerReplayRequest>,
+) -> Response {
+    match adaptive_planner::prepare_verified_replay(
+        &state.workflows,
+        id,
+        &req.params,
+        &req.user_task,
+        &req.input_source,
+        req.explicit_fresh_approval,
+    ) {
+        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
@@ -1274,6 +1331,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/recovery/{id}/status", post(recovery_update_status))
         .route("/api/recovery/{id}/undo", post(recovery_undo))
         .route("/api/safety/evaluate", post(safety_evaluate))
+        .route("/api/planner/validate", post(planner_validate))
+        .route("/api/planner/replay/{id}", post(planner_replay))
         .route("/api/computer/wait-window", post(computer_wait_window))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)

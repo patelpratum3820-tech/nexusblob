@@ -54,6 +54,78 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 
 let mainWindow: BrowserWindow | null = null;
 let companionWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
+
+function createOverlayWindow(): BrowserWindow {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    return overlayWindow;
+  }
+  const bounds = screen.getPrimaryDisplay().bounds;
+  overlayWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  // Strictly click-through: never intercepts mouse clicks or steals focus.
+  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  const overlayPath = path.join(__dirname, '..', 'overlay.html');
+  void overlayWindow.loadFile(overlayPath);
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+  });
+  return overlayWindow;
+}
+
+function destroyOverlayWindow(): void {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.hide();
+    overlayWindow.destroy();
+    overlayWindow = null;
+  }
+}
+
+ipcMain.on('overlay:show', (event) => {
+  if (!isTrustedRendererFrame(event)) return;
+  const win = createOverlayWindow();
+  const bounds = screen.getPrimaryDisplay().bounds;
+  win.setBounds(bounds);
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.showInactive();
+});
+
+ipcMain.on('overlay:hide', (event) => {
+  if (!isTrustedRendererFrame(event)) return;
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.hide();
+  }
+});
+
+ipcMain.on('overlay:update', (event, payload: any) => {
+  if (!isTrustedRendererFrame(event)) return;
+  const win = createOverlayWindow();
+  if (!win.isVisible()) {
+    win.setBounds(screen.getPrimaryDisplay().bounds);
+    win.setIgnoreMouseEvents(true, { forward: true });
+    win.showInactive();
+  }
+  win.webContents.send('overlay:state-update', payload);
+});
 let tray: Tray | null = null;
 let isExplicitQuitting = false;
 let isEnteringMiniMode = false;
@@ -802,6 +874,7 @@ async function createMainWindow(): Promise<void> {
     event.preventDefault();
     isExplicitQuitting = true;
     clearMiniIdleTimer();
+    destroyOverlayWindow();
     if (companionWindow && !companionWindow.isDestroyed()) {
       companionWindow.hide();
       companionWindow.destroy();
@@ -1323,6 +1396,7 @@ ipcMain.on('app:exit', async (event) => {
   isExplicitQuitting = true;
   cancelPendingRegionCapture();
   captureStaging.clear();
+  destroyOverlayWindow();
   if (companionWindow && !companionWindow.isDestroyed()) {
     companionWindow.hide();
     companionWindow.destroy();
@@ -2286,6 +2360,7 @@ app.on('before-quit', async () => {
   isExplicitQuitting = true;
   cancelPendingRegionCapture();
   captureStaging.clear();
+  destroyOverlayWindow();
   if (companionWindow && !companionWindow.isDestroyed()) {
     companionWindow.hide();
     companionWindow.destroy();
