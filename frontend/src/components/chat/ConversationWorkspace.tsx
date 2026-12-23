@@ -1354,7 +1354,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         priorHistory: prior,
         userMsg: lastUser,
         assistantMsgId,
-        isDirectUserTyped: false,
+        isDirectUserTyped: true,
         targetBranchId: prep.active_branch_id,
       });
     } catch (_) {
@@ -1690,11 +1690,6 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                         >
                           Outdated · View Revision
                         </button>
-                      )}
-                      {m.decisionReason && (
-                        <span className="text-[11px] text-spatial-muted truncate hidden md:inline" title={m.decisionReason}>
-                          · {m.decisionReason}
-                        </span>
                       )}
                     </div>
 

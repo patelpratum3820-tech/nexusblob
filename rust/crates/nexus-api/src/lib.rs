@@ -858,13 +858,19 @@ async fn orchestrator_run(
                 };
 
                 if service == "spotify" {
-                    // Wait for Spotify search results to render, then click the first song result.
-                    tokio::time::sleep(std::time::Duration::from_millis(4000)).await;
+                    // Wait for Spotify search results to render, then double-click the first song row in Songs list.
+                    tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
                     if auto_click {
-                        let rx = (sw as f32 * 0.42) as i32;
+                        let rx = (sw as f32 * 0.56) as i32;
                         let ry = (sh as f32 * 0.34) as i32;
                         if run_step(InputCommand::MouseMove { x: rx, y: ry }) {
-                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            let _ = run_step(InputCommand::MouseClick {
+                                x: rx,
+                                y: ry,
+                                button: nexus_computer::MouseButton::Left,
+                            });
+                            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                             let _ = run_step(InputCommand::MouseClick {
                                 x: rx,
                                 y: ry,
