@@ -341,6 +341,7 @@ dependencies = [
  "hyper-util",
  "nexus-computer",
  "nexus-core",
+ "nexus-db",
  "nexus-resource",
  "nexus-workspace",
  "serde",

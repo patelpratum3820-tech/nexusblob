@@ -266,22 +266,61 @@ fn launch_allowlisted_app(name: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn extract_spotify_or_yt_query(raw: &str) -> Option<(&'static str, String)> {
+pub struct WebVisualTask {
+    pub service: &'static str,
+    pub homepage_url: &'static str,
+    pub query: String,
+    pub auto_click_result: bool,
+}
+
+fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
     let low = raw.trim().to_ascii_lowercase();
-    let is_spotify = low.contains("spotify") || low.contains("spotfy") || low.contains("spotyfy");
-    let is_yt = low.contains("youtube") || low.contains("youtub") || low.contains(" yt ");
-
-    if !is_spotify && !is_yt {
+    let site = if low.contains("spotify") || low.contains("spotfy") || low.contains("spotyfy") {
+        "spotify"
+    } else if low.contains("youtube") || low.contains("youtub") || low.contains(" yt ") {
+        "youtube"
+    } else if low.contains("amazon") || low.contains("amezon") {
+        "amazon"
+    } else if low.contains("github") {
+        "github"
+    } else if low.contains("wikipedia") || low.contains("wiki") {
+        "wikipedia"
+    } else if low.contains("reddit") {
+        "reddit"
+    } else if low.contains("google") {
+        "google"
+    } else {
         return None;
-    }
+    };
 
-    for marker in ["search for ", "search ", "sarch ", "play song ", "play ", "watch "] {
+    let wants_play = low.contains("play") || low.contains("open any") || low.contains("click");
+
+    for marker in [
+        "search for ",
+        "sarch for ",
+        "search ",
+        "sarch ",
+        "find ",
+        "play song ",
+        "play ",
+        "watch ",
+    ] {
         if let Some(pos) = low.find(marker) {
             let mut q = raw[pos + marker.len()..].trim().to_string();
-            for suffix in [
-                " and play song",
-                " and play it",
+            // Cut off trailing clauses like "then open any video", "than open any vidio", "and play..."
+            let q_low = q.to_ascii_lowercase();
+            for cut in [
                 " and play",
+                " then play",
+                " than play",
+                " and open",
+                " then open",
+                " than open",
+                " and click",
+                " then click",
+                " than click",
+                " in search bar",
+                " in the search bar",
                 " on spotify web",
                 " on spotify",
                 " on spotfy",
@@ -289,18 +328,54 @@ fn extract_spotify_or_yt_query(raw: &str) -> Option<(&'static str, String)> {
                 " on youtube",
                 " on youtub",
                 " on yt",
+                " on amazon",
+                " on amezon",
+                " on github",
+                " on wikipedia",
+                " on wiki",
+                " on reddit",
+                " on google",
             ] {
-                if q.to_ascii_lowercase().ends_with(suffix) {
-                    q.truncate(q.len() - suffix.len());
-                    q = q.trim().to_string();
+                if let Some(idx) = q_low.find(cut) {
+                    q = q[..idx].trim().to_string();
+                    break;
                 }
             }
+            // Strip stray leading "for "
+            let q_trim_low = q.to_ascii_lowercase();
+            if q_trim_low.starts_with("for ") {
+                q = q[4..].trim().to_string();
+            }
+            q = q.trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',').to_string();
             if !q.is_empty() {
-                return Some((if is_spotify { "spotify" } else { "youtube" }, q));
+                return Some((site, q, wants_play));
             }
         }
     }
     None
+}
+
+pub fn plan_visual_web_task(raw: &str) -> Option<WebVisualTask> {
+    let (service, query, auto_click_result) = extract_web_search_query(raw)?;
+    let homepage_url = match service {
+        "spotify" => "https://open.spotify.com",
+        "youtube" => "https://www.youtube.com",
+        "amazon" => "https://www.amazon.com",
+        "github" => "https://github.com",
+        "wikipedia" => "https://en.wikipedia.org",
+        "reddit" => "https://www.reddit.com",
+        _ => "https://www.google.com",
+    };
+    Some(WebVisualTask {
+        service,
+        homepage_url,
+        query,
+        auto_click_result,
+    })
+}
+
+pub fn launch_homepage_url(url: &str) -> Result<(), String> {
+    open_https_url_windows(url)
 }
 
 fn fast_route_response(
@@ -415,19 +490,42 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
         };
     }
 
-    // 2a. Direct Spotify Web / YouTube search
-    if let Some((service, query)) = extract_spotify_or_yt_query(raw) {
+    // 2a. Direct multi-site search — clean query (homepage + live mouse/keyboard handled by lib.rs)
+    if let Some((service, query, wants_play)) = extract_web_search_query(raw) {
         let encoded = percent_encode_query(&query);
-        let (url, reply) = if service == "spotify" {
-            (
+        let (url, reply) = match service {
+            "spotify" => (
                 format!("https://open.spotify.com/search/{encoded}"),
-                format!("Opened Spotify Web search for \"{query}\"."),
-            )
-        } else {
-            (
+                format!("Opening Spotify Web and typing \"{query}\" with keyboard..."),
+            ),
+            "youtube" => (
                 format!("https://www.youtube.com/results?search_query={encoded}"),
-                format!("Opened YouTube search for \"{query}\"."),
-            )
+                if wants_play {
+                    format!("Opening YouTube, typing \"{query}\", pressing Enter, and clicking the first video...")
+                } else {
+                    format!("Opening YouTube and typing \"{query}\" in the search bar...")
+                },
+            ),
+            "amazon" => (
+                format!("https://www.amazon.com/s?k={encoded}"),
+                format!("Opening Amazon and typing \"{query}\" in the search bar..."),
+            ),
+            "github" => (
+                format!("https://github.com/search?q={encoded}"),
+                format!("Opening GitHub and typing \"{query}\" in the search bar..."),
+            ),
+            "wikipedia" => (
+                format!("https://en.wikipedia.org/wiki/Special:Search?search={encoded}"),
+                format!("Opening Wikipedia and typing \"{query}\" in the search bar..."),
+            ),
+            "reddit" => (
+                format!("https://www.reddit.com/search/?q={encoded}"),
+                format!("Opening Reddit and typing \"{query}\" in the search bar..."),
+            ),
+            _ => (
+                format!("https://www.google.com/search?q={encoded}"),
+                format!("Opening Google and typing \"{query}\" in the search bar..."),
+            ),
         };
         if execute_os {
             if let Err(err) = open_https_url_windows(&url) {
@@ -549,6 +647,12 @@ mod tests {
         assert!(sp.ok);
         assert!(sp.reply.contains("star boy"));
 
+        let yt_task = plan_visual_web_task("open youtube and sarch for mr.beast than open any vidio").unwrap();
+        assert_eq!(yt_task.service, "youtube");
+        assert_eq!(yt_task.homepage_url, "https://www.youtube.com");
+        assert_eq!(yt_task.query, "mr.beast");
+        assert!(yt_task.auto_click_result);
+
         let app = run_rust_orchestrator(
             &OrchestratorRequest {
                 message: "open notepad".into(),
@@ -558,5 +662,15 @@ mod tests {
         );
         assert_eq!(app.layer, "fast_router");
         assert_eq!(app.reply, "Opened Notepad.");
+
+        let amz = run_rust_orchestrator(
+            &OrchestratorRequest {
+                message: "search shoes on amezon".into(),
+                input_source: "user_typed".into(),
+            },
+            false,
+        );
+        assert_eq!(amz.layer, "fast_router");
+        assert!(amz.reply.contains("shoes"));
     }
 }

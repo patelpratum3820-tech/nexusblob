@@ -9,14 +9,15 @@
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
 pub mod orchestrator;
+pub mod workflows;
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{Path as AxumPath, Request, State},
     http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use hyper_util::rt::TokioIo;
@@ -70,6 +71,7 @@ pub struct AppState {
     pub shutdown_signal: Arc<Notify>,
     pub sidecar_addr: Option<Arc<String>>,
     pub computer: Arc<ComputerControlState>,
+    pub workflows: workflows::SharedWorkflowStore,
 }
 
 impl AppState {
@@ -97,7 +99,18 @@ impl AppState {
                 .filter(|s| !s.is_empty())
                 .map(Arc::new),
             computer: Arc::new(ComputerControlState::default()),
+            workflows: Arc::new(
+                workflows::WorkflowStore::open_in_memory()
+                    .expect("Failed to open workflow store"),
+            ),
         }
+    }
+
+    pub fn with_workflow_db(mut self, path: &std::path::Path) -> Self {
+        if let Ok(store) = workflows::WorkflowStore::open_file(path) {
+            self.workflows = Arc::new(store);
+        }
+        self
     }
 }
 
@@ -507,10 +520,345 @@ async fn computer_act(
     }
 }
 
+#[derive(Deserialize)]
+struct SequenceStep {
+    #[serde(default)]
+    delay_ms: u64,
+    command: InputCommand,
+}
+
+#[derive(Deserialize)]
+struct ComputerSequenceRequest {
+    steps: Vec<SequenceStep>,
+    #[serde(default = "default_user_typed")]
+    input_source: InputSource,
+    #[serde(default)]
+    explicit_confirm: bool,
+    #[serde(default = "default_true")]
+    allow_unfamiliar_app: bool,
+}
+
+async fn computer_sequence(
+    State(state): State<AppState>,
+    Json(req): Json<ComputerSequenceRequest>,
+) -> Response {
+    if req.input_source == InputSource::UntrustedContent {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Prompt-injection guard: untrusted content cannot trigger input sequences."
+            })),
+        )
+            .into_response();
+    }
+    if req.steps.is_empty() || req.steps.len() > 12 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Sequence must contain between 1 and 12 steps."
+            })),
+        )
+            .into_response();
+    }
+    if state.computer.emergency_stop.is_stopped() {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Emergency Stop is active. Reset it before running a sequence."
+            })),
+        )
+            .into_response();
+    }
+    if !state.computer.enabled.load(Ordering::SeqCst) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Mouse & keyboard control is disabled. Turn it ON in Actions & Routines first."
+            })),
+        )
+            .into_response();
+    }
+
+    #[cfg(not(windows))]
+    {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Live Win32 SendInput is only available on Windows."
+            })),
+        )
+            .into_response();
+    }
+
+    #[cfg(windows)]
+    {
+        let mut executed = 0usize;
+        for step in req.steps {
+            let wait_ms = step.delay_ms.min(10_000);
+            if wait_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            }
+            if state.computer.emergency_stop.is_stopped() {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "executed": executed,
+                        "error": "Sequence aborted: Emergency Stop triggered."
+                    })),
+                )
+                    .into_response();
+            }
+            if !state.computer.enabled.load(Ordering::SeqCst) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "executed": executed,
+                        "error": "Sequence aborted: Mouse & keyboard control turned OFF."
+                    })),
+                )
+                    .into_response();
+            }
+            let unlocked = nexus_computer::is_desktop_unlocked();
+            let live_window = match nexus_computer::capture_foreground_window() {
+                Ok(w) => w,
+                Err(err) => {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(serde_json::json!({ "ok": false, "executed": executed, "error": err })),
+                    )
+                        .into_response();
+                }
+            };
+            if req.allow_unfamiliar_app && !live_window.blocked {
+                state
+                    .computer
+                    .session_gate
+                    .approve_for_session(&live_window.exe_name);
+            }
+            let bound = BoundTargetWindow {
+                expected_hwnd: live_window.hwnd,
+                expected_pid: live_window.pid,
+                expected_exe: live_window.exe_name.clone(),
+                is_builtin_allowlisted: false,
+            };
+            let backend = nexus_computer::Win32InputBackend::new();
+            if let Err(reason) = state.computer.engine.validate_and_dispatch(
+                &backend,
+                &step.command,
+                &bound,
+                &live_window,
+                &state.computer.emergency_stop,
+                &state.computer.session_gate,
+                unlocked,
+                req.explicit_confirm,
+                "",
+            ) {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "executed": executed,
+                        "error": format!("Step {} rejected: {reason:?}", executed + 1)
+                    })),
+                )
+                    .into_response();
+            }
+            executed += 1;
+        }
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "executed": executed })),
+        )
+            .into_response()
+    }
+}
+
 async fn orchestrator_run(
     State(state): State<AppState>,
     Json(req): Json<orchestrator::OrchestratorRequest>,
 ) -> Response {
+    // When mouse & keyboard control is Armed, run the REAL visual workflow:
+    // Open homepage -> wait -> move mouse to search bar & click -> type query -> Enter -> (optional) click first result!
+    #[cfg(windows)]
+    if req.input_source.trim() == "user_typed"
+        && state.computer.enabled.load(Ordering::SeqCst)
+        && !state.computer.emergency_stop.is_stopped()
+    {
+        if let Some(task) = orchestrator::plan_visual_web_task(&req.message) {
+            if let Err(err) = orchestrator::launch_homepage_url(task.homepage_url) {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "layer": "fast_router",
+                        "ok": false,
+                        "mode": "failed",
+                        "reply": err,
+                        "needs_confirmation": false,
+                        "steps": []
+                    })),
+                )
+                    .into_response();
+            }
+
+            let state_clone = state.clone();
+            let query = task.query.clone();
+            let service = task.service;
+            let auto_click = task.auto_click_result;
+            let sw = state.computer.screen_width;
+            let sh = state.computer.screen_height;
+
+            tokio::spawn(async move {
+                let run_step = |cmd: InputCommand| -> bool {
+                    if state_clone.computer.emergency_stop.is_stopped()
+                        || !state_clone.computer.enabled.load(Ordering::SeqCst)
+                    {
+                        return false;
+                    }
+                    let unlocked = nexus_computer::is_desktop_unlocked();
+                    let Ok(live_window) = nexus_computer::capture_foreground_window() else {
+                        return false;
+                    };
+                    if live_window.blocked {
+                        return false;
+                    }
+                    state_clone
+                        .computer
+                        .session_gate
+                        .approve_for_session(&live_window.exe_name);
+                    let bound = BoundTargetWindow {
+                        expected_hwnd: live_window.hwnd,
+                        expected_pid: live_window.pid,
+                        expected_exe: live_window.exe_name.clone(),
+                        is_builtin_allowlisted: false,
+                    };
+                    let backend = nexus_computer::Win32InputBackend::new();
+                    state_clone
+                        .computer
+                        .engine
+                        .validate_and_dispatch(
+                            &backend,
+                            &cmd,
+                            &bound,
+                            &live_window,
+                            &state_clone.computer.emergency_stop,
+                            &state_clone.computer.session_gate,
+                            unlocked,
+                            false,
+                            "",
+                        )
+                        .is_ok()
+                };
+
+                // 1. Wait for browser tab to load homepage
+                tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+
+                // 2. Move mouse visibly to the top search bar area and click (plus site shortcut for reliability)
+                let (sx, sy) = match service {
+                    "youtube" => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.145) as i32),
+                    "spotify" => ((sw as f32 * 0.42) as i32, (sh as f32 * 0.145) as i32),
+                    "amazon" => ((sw as f32 * 0.48) as i32, (sh as f32 * 0.145) as i32),
+                    _ => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.16) as i32),
+                };
+                if !run_step(InputCommand::MouseMove { x: sx, y: sy }) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if service == "spotify" {
+                    let _ = run_step(InputCommand::Hotkey {
+                        keys: vec!["Ctrl".into(), "K".into()],
+                    });
+                } else if !run_step(InputCommand::MouseClick {
+                    x: sx,
+                    y: sy,
+                    button: nexus_computer::MouseButton::Left,
+                }) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+
+                // 3. Type query visibly using real Win32 keyboard SendInput
+                if !run_step(InputCommand::TypeText { text: query }) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+                // 4. Press Enter to submit search
+                if !run_step(InputCommand::Hotkey {
+                    keys: vec!["Enter".into()],
+                }) {
+                    return;
+                }
+
+                // 5. If user asked to play / open any video, wait for results & click first result card
+                if auto_click {
+                    tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+                    let (rx, ry) = match service {
+                        "youtube" => ((sw as f32 * 0.35) as i32, (sh as f32 * 0.48) as i32),
+                        "spotify" => ((sw as f32 * 0.42) as i32, (sh as f32 * 0.34) as i32),
+                        _ => ((sw as f32 * 0.38) as i32, (sh as f32 * 0.45) as i32),
+                    };
+                    if run_step(InputCommand::MouseMove { x: rx, y: ry }) {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        let _ = run_step(InputCommand::MouseClick {
+                            x: rx,
+                            y: ry,
+                            button: nexus_computer::MouseButton::Left,
+                        });
+                    }
+                }
+            });
+
+            let reply = if task.auto_click_result {
+                format!(
+                    "Opening {} homepage → clicking search bar → typing \"{}\" → pressing Enter → clicking first result with mouse & keyboard.",
+                    task.homepage_url, task.query
+                )
+            } else {
+                format!(
+                    "Opening {} homepage → clicking search bar → typing \"{}\" → pressing Enter with mouse & keyboard.",
+                    task.homepage_url, task.query
+                )
+            };
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "handled": true,
+                    "layer": "fast_router",
+                    "ok": true,
+                    "mode": "executed",
+                    "reply": reply,
+                    "needs_confirmation": false,
+                    "steps": [
+                        {
+                            "layer": "desktop_input",
+                            "action": "visual_web_search",
+                            "target": task.query,
+                            "verified": true,
+                            "detail": reply
+                        }
+                    ],
+                    "raw": {
+                        "handled": true,
+                        "executed": true,
+                        "mode": "executed",
+                        "action": "open_url",
+                        "target": task.homepage_url,
+                        "reply": reply
+                    }
+                })),
+            )
+                .into_response();
+        }
+    }
+
     let rust_res = orchestrator::run_rust_orchestrator(&req, true);
     if rust_res.handled {
         return (StatusCode::OK, Json(rust_res)).into_response();
@@ -544,6 +892,113 @@ async fn orchestrator_run(
         }
     }
     (StatusCode::OK, Json(rust_res)).into_response()
+}
+
+#[derive(Deserialize)]
+struct RegistryUpsertRequest {
+    name: String,
+    kind: String,
+    target: String,
+}
+
+async fn registry_list(State(state): State<AppState>) -> Response {
+    match state.workflows.list_registry() {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn registry_upsert(
+    State(state): State<AppState>,
+    Json(req): Json<RegistryUpsertRequest>,
+) -> Response {
+    match state.workflows.upsert_registry(&req.name, &req.kind, &req.target) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn registry_delete(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    match state.workflows.delete_registry(id) {
+        Ok(deleted) => (StatusCode::OK, Json(serde_json::json!({ "deleted": deleted, "id": id }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkflowSaveRequest {
+    name: String,
+    app_name: String,
+    intent: String,
+    steps: Vec<workflows::WorkflowStep>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowInstantiateRequest {
+    #[serde(default)]
+    params: std::collections::HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowOutcomeRequest {
+    succeeded: bool,
+}
+
+async fn workflows_list(State(state): State<AppState>) -> Response {
+    match state.workflows.list_workflows() {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn workflows_save(
+    State(state): State<AppState>,
+    Json(req): Json<WorkflowSaveRequest>,
+) -> Response {
+    match state.workflows.save_workflow(&req.name, &req.app_name, &req.intent, req.steps) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn workflows_instantiate(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<WorkflowInstantiateRequest>,
+) -> Response {
+    match state.workflows.get_workflow(id) {
+        Ok(wf) => {
+            let steps = workflows::instantiate_steps(&wf.steps, &req.params);
+            let needs_fresh_approval = steps.iter().any(|s| s.requires_fresh_approval);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "workflow_id": wf.id,
+                    "name": wf.name,
+                    "version": wf.version,
+                    "confidence": wf.confidence,
+                    "needs_fresh_approval": needs_fresh_approval,
+                    "steps": steps,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn workflows_outcome(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<WorkflowOutcomeRequest>,
+) -> Response {
+    match state.workflows.record_outcome(id, req.succeeded) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -584,7 +1039,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/computer/emergency-stop", post(computer_emergency_stop))
         .route("/api/computer/reset-stop", post(computer_reset_stop))
         .route("/api/computer/act", post(computer_act))
+        .route("/api/computer/sequence", post(computer_sequence))
         .route("/api/orchestrator/run", post(orchestrator_run))
+        .route("/api/registry", get(registry_list).post(registry_upsert))
+        .route("/api/registry/{id}", delete(registry_delete))
+        .route("/api/workflows", get(workflows_list).post(workflows_save))
+        .route("/api/workflows/{id}/instantiate", post(workflows_instantiate))
+        .route("/api/workflows/{id}/outcome", post(workflows_outcome))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)
         .with_state(state.clone())

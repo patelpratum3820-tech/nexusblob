@@ -4,6 +4,7 @@
 //! mutex guard so all writes are strictly serialized while honoring WAL mode,
 //! foreign keys, online backups, and `PRAGMA user_version`.
 
+pub use rusqlite;
 use rusqlite::{backup::Backup, params, Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
