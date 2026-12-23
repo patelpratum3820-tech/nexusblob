@@ -42,8 +42,8 @@ Instead of blindly forwarding action commands to an unconstrained chat model or 
 
 ### Works Right Now
 - **Open Apps, Websites & Play Songs / Videos:** Type or speak natural requests such as:
-  - *"open spotify and play starboy song"* (supports songs **and** playlists, clean `%20` URL encoding, and auto-focuses the browser before clicking/typing)
-  - *"can you open mr.beast video on youtube"* (scrolls past the top sponsored ad before clicking the first video)
+  - *"open a music app or web player and play a song or playlist"* (clean `%20` URL encoding and auto-focuses the browser before clicking/typing)
+  - *"open a video site and play a video"* (scrolls past the top sponsored ad before clicking the first organic result)
   - *"open notepad and type hello world"* or *"type hello world in notepad"* (reuses an open Notepad window or launches a new one)
   - *"search amazon for mechanical keyboard"* — also supports **Google**, **GitHub**, **Wikipedia**, **Reddit**, and allowlisted desktop apps.
 - **Hands-Free Voice Studio (`Alt+Shift+V`):** Click **Push to Talk**, speak, and it **auto-stops after silence** (configurable **`1–5s` timer** in **Settings → Mini Blob & Voice**), auto-clears before your next command, includes a **Cancel** button if you misspeak, executes commands like Chat, speaks replies when Voice is enabled, and stores transcripts in SQLite history.
@@ -66,14 +66,14 @@ Instead of blindly forwarding action commands to an unconstrained chat model or 
 
 ## Key Pillars & Engineering Guarantees
 
-- **Safe Level 2 PC Action Layer**: Deterministic + typo-tolerant router (`"open crome"`, `"file exploreer kholo"`, `"open crome and type youtub"`) runs *before* LLM chat. Allowlisted local apps/folders launch via `subprocess.Popen(..., shell=False)` and log to SQLite (`action_logs`). Multi-step/web tasks stage one **Approve / Edit / Deny** card per plan (`https://` only), and Level 3+ actions (typing, clicking, deleting, emailing) refuse cleanly in one line without falling back to hallucinated chat.
+- **Safe Level 2 PC Action Layer**: Deterministic + typo-tolerant router runs *before* LLM chat inside the **Rust** backend. Allowlisted local apps/folders launch safely without a shell (`shell=False`) and log to SQLite (`action_logs`). Multi-step/web tasks stage one **Approve / Edit / Deny** card per plan (`https://` only), and sensitive actions (deleting, overwriting, emailing) always require fresh approval.
 - **Prompt-Injection Defense & Token Auth**: Actions execute strictly for direct `user_typed` UI input (`attached_context`, web pages, files, and memory never trigger actions). Every backend route requires `X-NEXUS-Token` and passes `HostValidationMiddleware` on `127.0.0.1:8765`.
 - **Hardware Safety Floor**: Enforces a minimum $2.0\text{ GB}$ free RAM reserve and $\le 80\%$ CPU ceiling via Win32 APIs before admitting any inference request, with Single-Model Residence coordination.
 - **SQLite WAL + Versioned Migrations (`v10`)**: Automatic WAL pre-migration backups (`PRAGMA user_version`), FTS5 full-text message search, visible Memory Store + embeddings guarded by secret scrubbing, action/undo logs, and bounded retention caps.
 - **Dual Local Inference Backends**: Supports external Ollama (`127.0.0.1:11434`), standalone embedded `llama-server` GGUF inference, and an automatic `MockAIProvider` fallback when offline.
 
 ### Security & Privacy Notice
-> No software or local AI system is hacker-proof. Always keep **Windows, Ollama/model runtimes, Python/Node dependencies, and NexusBlob updated**, and review every Action Plan, File Organization preview, and Research approval card before confirming. See [`PRIVACY.md`](PRIVACY.md) and [`SECURITY.md`](SECURITY.md) for what runs locally vs. what requires explicit approval.
+> No software or local AI system is hacker-proof. Always keep **Windows, Ollama/model runtimes, Rust/Node dependencies, and NexusBlob updated**, and review every Action Plan, File Organization preview, and Research approval card before confirming. See [`PRIVACY.md`](PRIVACY.md) and [`SECURITY.md`](SECURITY.md) for what runs locally vs. what requires explicit approval.
 
 ---
 
@@ -246,7 +246,7 @@ npm --prefix desktop run build
 - [Model Benchmark Data & Concurrency](docs/MODEL_BENCHMARKS.md)
 - [Target Hardware Constraints Profile](docs/HARDWARE_PROFILE.md)
 - [Local Security & Privacy Design](docs/SECURITY_DESIGN.md)
-- [FastAPI Endpoint Reference](docs/API_REFERENCE.md)
+- [Backend API Reference](docs/API_REFERENCE.md)
 - [Test Suite Breakdown & Coverage](docs/TESTING.md)
 - [Known Hardware & Software Limitations](docs/KNOWN_LIMITATIONS.md)
 - [Development History & Phase Commits](docs/DEVELOPMENT_HISTORY.md)
