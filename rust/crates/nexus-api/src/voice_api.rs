@@ -150,6 +150,88 @@ pub fn voice_profiles_json() -> serde_json::Value {
     })
 }
 
+/// Manages an active Windows SAPI speech child process for instant barge-in stop.
+pub struct ActiveSpeechTracker {
+    child: Mutex<Option<std::process::Child>>,
+}
+
+impl Default for ActiveSpeechTracker {
+    fn default() -> Self {
+        Self {
+            child: Mutex::new(None),
+        }
+    }
+}
+
+impl ActiveSpeechTracker {
+    pub fn stop(&self) -> bool {
+        let mut guard = self.child.lock().expect("speech mutex poisoned");
+        if let Some(mut proc) = guard.take() {
+            let _ = proc.kill();
+            let _ = proc.wait();
+            return true;
+        }
+        false
+    }
+
+    pub fn speak(&self, text: &str, rate_wpm: i64) -> Result<(), String> {
+        let clean = text.trim();
+        if clean.is_empty() {
+            return Err("Text to speak cannot be empty".into());
+        }
+        if clean.chars().count() > 2000 {
+            return Err("Text to speak exceeds 2000 character limit".into());
+        }
+        // Barge-in: stop any previous utterance first.
+        self.stop();
+
+        #[cfg(not(windows))]
+        {
+            let _ = rate_wpm;
+            return Err("Windows SAPI TTS is only available on Windows".into());
+        }
+
+        #[cfg(windows)]
+        {
+            // Map 100..=300 WPM roughly onto SAPI Rate -5..=5.
+            let sapi_rate = ((rate_wpm.clamp(100, 300) - 175) / 25).clamp(-5, 5);
+            let script_path = std::env::temp_dir().join(format!("nexus_tts_{}.ps1", std::process::id()));
+            let text_path = std::env::temp_dir().join(format!("nexus_tts_{}.txt", std::process::id()));
+            // Write text via UTF-8 file so no text ever gets interpolated into shell code.
+            std::fs::write(&text_path, clean).map_err(|e| format!("Failed to stage TTS text: {e}"))?;
+            let script = format!(
+                "param([string]$TextFile)\n\
+                 $ErrorActionPreference = 'Stop'\n\
+                 Add-Type -AssemblyName System.Speech\n\
+                 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n\
+                 $s.Rate = {sapi_rate}\n\
+                 $msg = Get-Content -LiteralPath $TextFile -Raw -Encoding UTF8\n\
+                 $s.Speak($msg)\n\
+                 Remove-Item -LiteralPath $TextFile -ErrorAction SilentlyContinue\n"
+            );
+            std::fs::write(&script_path, script)
+                .map_err(|e| format!("Failed to stage TTS script: {e}"))?;
+
+            let child = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    &script_path.to_string_lossy(),
+                    "-TextFile",
+                    &text_path.to_string_lossy(),
+                ])
+                .spawn()
+                .map_err(|e| format!("Failed to start Windows SAPI TTS: {e}"))?;
+
+            let mut guard = self.child.lock().expect("speech mutex poisoned");
+            *guard = Some(child);
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

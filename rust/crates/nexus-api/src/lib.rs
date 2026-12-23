@@ -89,6 +89,7 @@ pub struct AppState {
     pub projects: projects::SharedProjectStore,
     pub limits: resources_limits::SharedLimitsStore,
     pub voice: voice_api::SharedVoiceSettingsStore,
+    pub speech: Arc<voice_api::ActiveSpeechTracker>,
 }
 
 impl AppState {
@@ -134,6 +135,7 @@ impl AppState {
             ),
             limits: Arc::new(resources_limits::ResourceLimitsStore::in_memory()),
             voice: Arc::new(voice_api::VoiceSettingsStore::in_memory()),
+            speech: Arc::new(voice_api::ActiveSpeechTracker::default()),
         }
     }
 
@@ -1777,8 +1779,42 @@ async fn voice_get_profiles() -> Json<serde_json::Value> {
     Json(voice_api::voice_profiles_json())
 }
 
-async fn voice_stop_playback() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "stopped": true, "engine": "rust" }))
+#[derive(Deserialize)]
+struct VoiceSpeakRequest {
+    text: String,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn voice_speak(
+    State(state): State<AppState>,
+    Json(req): Json<VoiceSpeakRequest>,
+) -> Response {
+    let settings = state.voice.get_settings();
+    if !settings.tts_enabled && !req.force {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "spoken": false, "reason": "tts_disabled" })),
+        )
+            .into_response();
+    }
+    match state.speech.speak(&req.text, settings.tts_rate) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "spoken": true, "engine": "windows_sapi" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "detail": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn voice_stop_playback(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let stopped = state.speech.stop();
+    Json(serde_json::json!({ "stopped": stopped, "engine": "rust" }))
 }
 
 async fn system_lifecycle() -> Json<serde_json::Value> {
@@ -1854,6 +1890,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/voice/status", get(voice_get_status))
         .route("/api/voice/settings", post(voice_update_settings))
         .route("/api/voice/profiles", get(voice_get_profiles))
+        .route("/api/voice/speak", post(voice_speak))
         .route("/api/voice/stop", post(voice_stop_playback))
         .route("/api/computer/status", get(computer_status))
         .route("/api/computer/enable", post(computer_enable))
