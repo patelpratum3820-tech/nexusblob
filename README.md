@@ -14,7 +14,7 @@
 [![Migration: Sidecar Active](https://img.shields.io/badge/Sidecar-Python%20Migrating-yellow.svg)](backend/)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB.svg)](https://react.dev/)
-[![Tests: Rust 49 + TS/Py](https://img.shields.io/badge/Tests-Passing-brightgreen.svg)](docs/TESTING.md)
+[![Tests: Rust 76 + TS 10](https://img.shields.io/badge/Tests-86%20Passing-brightgreen.svg)](docs/TESTING.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 <br/>
@@ -31,8 +31,25 @@
 
 Instead of blindly forwarding action commands to an unconstrained chat model or saturating laptop memory, NexusBlob puts a deterministic **Level 2 Action Router**, a **Win32 Hardware Admission Guard**, and **per-launch `X-NEXUS-Token` IPC security** ahead of local model inference (`Ollama` or standalone `llama-server` GGUF).
 
-- **Full Desktop Workspace (`NexusBlob` / Electron)**: `Today | Chat | Voice | Projects | Settings` top bar, streaming chat with SQLite FTS5 searchable history, **Conversation Revisions & Branching**, multi-model switcher & criteria task router, **Developer Project Planner & Option Advisor** + read-only code folder helper, Light/Dark Spatial Glass themes, single-column tabbed **Settings** (`General | AI & Hardware | Mini Blob & Voice | Integrations`), and access to **Action Log (with 24h Undo)**, **Visible Memory & Reminders**, **Approved Routines**, **Voice Studio** (with Audio → Text transcript & direct **`Ask AI & Speak`**), **Email Notifier (metadata-only)**, and **Permissioned Research**.
-- **Floating Companion (`MINI BLOB`, `Ctrl+Shift+M` / `Alt+Space`)**: Compact Spatial Glass floating orb synced live to Light/Dark theme, **Quick Command** bar (`open youtube`, `play lofi on youtube`, etc.), one-click **Quick See Screen** capture with explicit user confirmation, automatic on-demand local Ollama startup for vision (`POST /api/ai/vision/stream`), collapsible **Options** panel, retention modes (`Single Turn` / `Keep Until Cleared` / `5-Min Auto-Clear`), and 1-click **"Send to Chat"** contextual handoff.
+- **Full Desktop Workspace (`NexusBlob` / Electron)**: `Today | Chat | Voice | Projects | Settings` top bar, streaming chat with SQLite FTS5 searchable history, **Conversation Revisions & Branching**, **installed-only model switcher** with automatic **3B+ action switching**, **Developer Project Planner**, Light/Dark Spatial Glass themes, **Live Mouse & Keyboard Control** (with **`ESC` Emergency Stop**), **Recovery Journal**, **Click-Through Desktop Overlay**, single-column tabbed **Settings**, and **Voice Studio** (with offline Windows SAPI TTS & instant stop).
+- **Floating Companion (`MINI BLOB`, `Ctrl+Shift+M` / `Alt+Space`)**: Compact Spatial Glass floating orb synced live to Light/Dark theme, **Quick Command** bar, one-click **Quick See Screen** capture with explicit user confirmation, automatic on-demand local Ollama startup for vision, collapsible **Options** panel, and 1-click **"Send to Chat"** handoff.
+
+---
+
+## What NexusBlob Can Do (User Guide)
+
+- **Open Apps & Play Songs / Videos:** Type natural requests in chat such as:
+  - *"open spotify and play starboy song"*
+  - *"open youtube and play mr beast"*
+  - *"search amazon for mechanical keyboard"*
+  - Also supports **Google**, **GitHub**, **Wikipedia**, **Reddit**, and allowlisted desktop apps.
+- **Smart Auto 3B+ Model Switching:** When you send an action prompt (`open`, `play`, `search`, etc.), NexusBlob automatically selects your smallest installed **3B+ parameter model** (leaving your choice untouched if you already selected a larger model) and prepares detailed task steps **behind the scenes** so you only see a clean, friendly reply (e.g. *"Yes! Opening Spotify and playing 'Starboy'."*).
+- **Safe Mouse & Keyboard Control:** Enable or disable control anytime from **Actions & Routines → Enable Control**. Supports moving, clicking, scrolling, dragging, typing, and hotkeys with idle auto-lock. Press **`ESC`** at any time (or click **Emergency Stop**) to cancel immediately and release any held inputs.
+- **Only Installed Models + `.gguf` Finder:** The model dropdown only lists models actually downloaded on your PC. Use **Settings → AI & Hardware → Find .gguf on PC** to scan and import local `.gguf` files into `backend/models/`.
+- **Keep Typing While AI Thinks:** Draft and prepare your next prompt even while a response is generating.
+- **Local Chat History, Branching & Projects:** Search saved conversations with SQLite FTS5, edit past user messages into revision branches, and track projects locally.
+- **Offline Voice & Screen Tools:** Push-to-Talk defaults **OFF** (voice cloning is strictly disabled). Offline Windows SAPI text-to-speech (`Speak` / `Stop`) supports instant interruption, and the Rust backend includes offline Windows OCR (`Windows.Media.Ocr`).
+- **Safety & Recovery Foundations:** Includes a deterministic **Safety Gateway** (blocks untrusted shell commands and prompt-injection triggers), a crash-safe **Recovery Journal** (conflict-aware undo for tracked operations), and a **transparent click-through overlay**.
 
 ---
 
@@ -178,21 +195,30 @@ npm --prefix desktop install
 npm --prefix frontend run build
 npm --prefix desktop run build
 ```
-Then launch via **`NEXUS.exe`** (or run `create_desktop_shortcut.ps1` to pin NEXUS to your Windows Desktop).
+### 3. Build & Launch with Rust Primary Backend (Recommended)
+```bash
+# Build the Rust primary backend (offline-capable once dependencies are cached)
+cargo build --manifest-path rust/Cargo.toml --release --offline
+
+# Launch Electron with Rust as the primary backend (Windows PowerShell)
+$env:NEXUS_BACKEND_ENGINE = "rust"
+npm --prefix desktop start
+```
+Then launch via **`NEXUS.exe`** (or run `create_desktop_shortcut.ps1` to pin NexusBlob to your Windows Desktop).
 
 ---
 
 ## Running Test Suites
 
 ```bash
-# Backend unit and integration suite (177 tests, isolated from backend/data/nexus.db)
-python -m unittest discover -s backend/tests -p "test_*.py" -v
+# Rust workspace tests (76 tests across 12 crates)
+cargo test --manifest-path rust/Cargo.toml --offline
 
 # Frontend TypeScript check, unit tests (5 tests), and Vite build
 npm --prefix frontend test
 npm --prefix frontend run build
 
-# Electron TypeScript tests (2 tests) and build
+# Electron TypeScript tests (5 tests) and build
 npm --prefix desktop test
 npm --prefix desktop run build
 ```
