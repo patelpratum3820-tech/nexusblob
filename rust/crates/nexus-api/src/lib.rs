@@ -16,7 +16,9 @@ pub mod ollama_client;
 pub mod orchestrator;
 pub mod projects;
 pub mod recovery;
+pub mod resources_limits;
 pub mod safety_gateway;
+pub mod voice_api;
 pub mod workflows;
 
 use axum::{
@@ -85,6 +87,8 @@ pub struct AppState {
     pub recovery: recovery::SharedRecoveryStore,
     pub conversations: conversations::SharedConversationStore,
     pub projects: projects::SharedProjectStore,
+    pub limits: resources_limits::SharedLimitsStore,
+    pub voice: voice_api::SharedVoiceSettingsStore,
 }
 
 impl AppState {
@@ -128,6 +132,8 @@ impl AppState {
                 projects::ProjectStore::open_in_memory()
                     .expect("Failed to open project store"),
             ),
+            limits: Arc::new(resources_limits::ResourceLimitsStore::in_memory()),
+            voice: Arc::new(voice_api::VoiceSettingsStore::in_memory()),
         }
     }
 
@@ -148,6 +154,8 @@ impl AppState {
         if let Ok(pstore) = projects::ProjectStore::open_file(path) {
             self.projects = Arc::new(pstore);
         }
+        self.limits = Arc::new(resources_limits::ResourceLimitsStore::open_db(path));
+        self.voice = Arc::new(voice_api::VoiceSettingsStore::open_db(path));
         self
     }
 }
@@ -1707,6 +1715,72 @@ async fn projects_approve(
     }
 }
 
+async fn resources_get_limits(
+    State(state): State<AppState>,
+) -> Json<resources_limits::ResourceLimitsSnapshot> {
+    Json(state.limits.get_snapshot())
+}
+
+async fn resources_update_limits(
+    State(state): State<AppState>,
+    Json(req): Json<resources_limits::LimitUpdateRequest>,
+) -> Response {
+    match state.limits.update(&req) {
+        Ok(limits) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "status": "updated", "limits": limits })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "detail": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn voice_get_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let settings = state.voice.get_settings();
+    Json(serde_json::json!({
+        "voice_enabled": settings.voice_enabled,
+        "tts_enabled": settings.tts_enabled,
+        "settings": settings,
+        "stt_engine": "sidecar_pending_rust_whisper",
+        "tts_engine": "windows_sapi",
+        "cloning_allowed": false,
+        "engine": "rust"
+    }))
+}
+
+async fn voice_update_settings(
+    State(state): State<AppState>,
+    Json(req): Json<voice_api::VoiceSettingsUpdateRequest>,
+) -> Response {
+    match state.voice.update(&req) {
+        Ok(updated) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "status": "updated",
+                "settings": updated,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "detail": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn voice_get_profiles() -> Json<serde_json::Value> {
+    Json(voice_api::voice_profiles_json())
+}
+
+async fn voice_stop_playback() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "stopped": true, "engine": "rust" }))
+}
+
 async fn system_lifecycle() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "state": "running",
@@ -1773,6 +1847,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/system/lifecycle", get(system_lifecycle))
         .route("/api/resources/live", get(resources_live))
         .route("/api/resources/metrics", get(resources_live))
+        .route(
+            "/api/resources/limits",
+            get(resources_get_limits).post(resources_update_limits),
+        )
+        .route("/api/voice/status", get(voice_get_status))
+        .route("/api/voice/settings", post(voice_update_settings))
+        .route("/api/voice/profiles", get(voice_get_profiles))
+        .route("/api/voice/stop", post(voice_stop_playback))
         .route("/api/computer/status", get(computer_status))
         .route("/api/computer/enable", post(computer_enable))
         .route("/api/computer/emergency-stop", post(computer_emergency_stop))
