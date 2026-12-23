@@ -199,7 +199,7 @@ pub fn parse_computer_command(raw: &str) -> Option<(String, InputCommand)> {
     None
 }
 
-fn percent_encode_query(input: &str) -> String {
+pub fn percent_encode_query(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for b in input.trim().bytes() {
         match b {
@@ -275,9 +275,17 @@ pub struct WebVisualTask {
 
 fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
     let low = raw.trim().to_ascii_lowercase();
-    let site = if low.contains("spotify") || low.contains("spotfy") || low.contains("spotyfy") {
+    let site = if low.contains("spotify")
+        || low.contains("spotfy")
+        || low.contains("spotyfy")
+        || low.contains("spotif")
+    {
         "spotify"
-    } else if low.contains("youtube") || low.contains("youtub") || low.contains(" yt ") {
+    } else if low.contains("youtube")
+        || low.contains("youtub")
+        || low.contains("utube")
+        || low.contains(" yt ")
+    {
         "youtube"
     } else if low.contains("amazon") || low.contains("amezon") {
         "amazon"
@@ -287,13 +295,17 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
         "wikipedia"
     } else if low.contains("reddit") {
         "reddit"
-    } else if low.contains("google") {
+    } else if low.contains("google") || low.contains("gogle") {
         "google"
     } else {
         return None;
     };
 
-    let wants_play = low.contains("play") || low.contains("open any") || low.contains("click");
+    let wants_play = low.contains("play")
+        || low.contains("listen")
+        || low.contains("put on")
+        || low.contains("open any")
+        || low.contains("click");
 
     for marker in [
         "search for ",
@@ -302,6 +314,10 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
         "sarch ",
         "find ",
         "play song ",
+        "play me ",
+        "listen to ",
+        "put on ",
+        "start song ",
         "play ",
         "watch ",
     ] {

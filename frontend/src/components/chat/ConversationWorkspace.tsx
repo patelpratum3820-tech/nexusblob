@@ -98,6 +98,7 @@ interface ConversationWorkspaceProps {
   onUpdateModelSync: (modelName: string) => void;
   onActiveRoutedModelChange?: (modelName: string | null) => void;
   externalPrompt?: string | null;
+  autoSendExternalPrompt?: boolean;
   onClearExternalPrompt?: () => void;
   attachedScreenContext?: ScreenContextHandoff | null;
   onAttachScreenContext?: (ctx: ScreenContextHandoff | null) => void;
@@ -213,6 +214,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   onUpdateModelSync,
   onActiveRoutedModelChange,
   externalPrompt,
+  autoSendExternalPrompt = false,
   onClearExternalPrompt,
   attachedScreenContext = null,
   onAttachScreenContext,
@@ -263,14 +265,24 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   // Guardrail: attached files, clipboard text, or external prompts never trigger Level 2 actions
   const nonActionDraftRef = useRef(false);
 
-  // Accept prompt handoffs from Read-Only Folder Helper (never treated as typed action command)
+  // Accept prompt handoffs from Today Overview (auto-send) or Read-Only Folder Helper (draft only)
   useEffect(() => {
     if (externalPrompt && externalPrompt.trim()) {
-      nonActionDraftRef.current = true;
-      setInput(externalPrompt);
+      const promptToUse = externalPrompt;
+      const shouldAutoSend = autoSendExternalPrompt;
       onClearExternalPrompt?.();
+      if (shouldAutoSend) {
+        nonActionDraftRef.current = false;
+        setInput('');
+        setTimeout(() => {
+          void handleSend(promptToUse);
+        }, 0);
+      } else {
+        nonActionDraftRef.current = true;
+        setInput(promptToUse);
+      }
     }
-  }, [externalPrompt, onClearExternalPrompt]);
+  }, [externalPrompt, autoSendExternalPrompt, onClearExternalPrompt]);
 
   useEffect(() => {
     const closeOutside = (e: MouseEvent) => {

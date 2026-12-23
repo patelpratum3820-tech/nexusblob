@@ -78,13 +78,17 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     setStatusNote('Asking NexusBlob AI...');
     setIsAskingAi(true);
     try {
-      // Route explicit commands ("open youtube", "open spotify", "open chrome") through Level 2 Action Router first
+      // Route spoken commands ("open spotify and play ...", "open youtube ...", "scroll down")
+      // through the unified Rust orchestrator first, just like Chat.
       try {
-        const routed = await api.actions.route(question, 'user_typed');
-        if (routed?.handled) {
-          const actionReply = String(routed.reply || 'Done.').trim();
-          setAiReply({ text: actionReply, model: 'Level 2 Action' });
-          setStatusNote(routed.mode === 'executed' ? 'Action executed — speaking...' : 'Action routed — speaking...');
+        const orch = await api.orchestrator.run(question, { inputSource: 'user_typed' });
+        if (orch?.handled) {
+          const actionReply = String(orch.reply || 'Done.').trim();
+          if (orch.layer === 'desktop_input' && orch.computer_command) {
+            await api.computer.act(orch.computer_command);
+          }
+          setAiReply({ text: actionReply, model: orch.layer === 'desktop_input' ? 'Win32 Input' : 'Orchestrator' });
+          setStatusNote(orch.ok ? 'Done — speaking...' : 'Notice — speaking...');
           await speakText(actionReply);
           setStatusNote('Done.');
           return;

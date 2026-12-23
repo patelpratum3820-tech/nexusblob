@@ -783,7 +783,15 @@ async fn orchestrator_run(
         && !state.computer.emergency_stop.is_stopped()
     {
         if let Some(task) = orchestrator::plan_visual_web_task(&req.message) {
-            if let Err(err) = orchestrator::launch_homepage_url(task.homepage_url) {
+            // For Spotify Web, open the direct /search/<query> URL instead of sending Ctrl+K
+            // (Ctrl+K in Chrome/Edge focuses the browser's Google Search bar before Spotify loads!).
+            let launch_url = if task.service == "spotify" {
+                let encoded = orchestrator::percent_encode_query(&task.query);
+                format!("https://open.spotify.com/search/{encoded}")
+            } else {
+                task.homepage_url.to_string()
+            };
+            if let Err(err) = orchestrator::launch_homepage_url(&launch_url) {
                 return (
                     StatusCode::OK,
                     Json(serde_json::json!({
@@ -849,13 +857,30 @@ async fn orchestrator_run(
                         .is_ok()
                 };
 
+                if service == "spotify" {
+                    // Wait for Spotify search results to render, then click the first song result.
+                    tokio::time::sleep(std::time::Duration::from_millis(4000)).await;
+                    if auto_click {
+                        let rx = (sw as f32 * 0.42) as i32;
+                        let ry = (sh as f32 * 0.34) as i32;
+                        if run_step(InputCommand::MouseMove { x: rx, y: ry }) {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            let _ = run_step(InputCommand::MouseClick {
+                                x: rx,
+                                y: ry,
+                                button: nexus_computer::MouseButton::Left,
+                            });
+                        }
+                    }
+                    return;
+                }
+
                 // 1. Wait for browser tab to load homepage
                 tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
 
-                // 2. Move mouse visibly to the top search bar area and click (plus site shortcut for reliability)
+                // 2. Move mouse visibly to the top search bar area and click
                 let (sx, sy) = match service {
                     "youtube" => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.145) as i32),
-                    "spotify" => ((sw as f32 * 0.42) as i32, (sh as f32 * 0.145) as i32),
                     "amazon" => ((sw as f32 * 0.48) as i32, (sh as f32 * 0.145) as i32),
                     _ => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.16) as i32),
                 };
@@ -863,11 +888,7 @@ async fn orchestrator_run(
                     return;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                if service == "spotify" {
-                    let _ = run_step(InputCommand::Hotkey {
-                        keys: vec!["Ctrl".into(), "K".into()],
-                    });
-                } else if !run_step(InputCommand::MouseClick {
+                if !run_step(InputCommand::MouseClick {
                     x: sx,
                     y: sy,
                     button: nexus_computer::MouseButton::Left,

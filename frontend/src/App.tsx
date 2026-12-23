@@ -117,6 +117,7 @@ export const App: React.FC = () => {
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [pendingExternalPrompt, setPendingExternalPrompt] = useState<string | null>(null);
+  const [autoSendExternalPrompt, setAutoSendExternalPrompt] = useState<boolean>(false);
   const [attachedScreenContext, setAttachedScreenContext] = useState<ScreenContextHandoff | null>(null);
 
   const [metrics, setMetrics] = useState<ResourceMetrics>({
@@ -378,7 +379,10 @@ export const App: React.FC = () => {
                   setActiveTab('chat');
                 }}
                 onOpenChat={(prompt) => {
-                  if (prompt) setPendingExternalPrompt(prompt);
+                  if (prompt) {
+                    setPendingExternalPrompt(prompt);
+                    setAutoSendExternalPrompt(true);
+                  }
                   setActiveTab('chat');
                 }}
                 onOpenTab={setActiveTab}
@@ -389,6 +393,7 @@ export const App: React.FC = () => {
               <VoiceStudioView
                 onSendToChat={(text) => {
                   setPendingExternalPrompt(text);
+                  setAutoSendExternalPrompt(false);
                   setActiveTab('chat');
                 }}
                 onOpenSettings={() => setActiveTab('settings')}
@@ -418,7 +423,11 @@ export const App: React.FC = () => {
               onUpdateModelSync={(m) => setSelectedModel(m)}
               onActiveRoutedModelChange={setActiveRoutedModel}
               externalPrompt={pendingExternalPrompt}
-              onClearExternalPrompt={() => setPendingExternalPrompt(null)}
+              autoSendExternalPrompt={autoSendExternalPrompt}
+              onClearExternalPrompt={() => {
+                setPendingExternalPrompt(null);
+                setAutoSendExternalPrompt(false);
+              }}
               attachedScreenContext={attachedScreenContext}
               onAttachScreenContext={setAttachedScreenContext}
               onClearScreenContext={() => setAttachedScreenContext(null)}
@@ -437,6 +446,7 @@ export const App: React.FC = () => {
               selectedModel={selectedModel}
               onAskCodeQuestion={(prompt) => {
                 setPendingExternalPrompt(prompt);
+                setAutoSendExternalPrompt(false);
                 setActiveTab('chat');
               }}
             />
