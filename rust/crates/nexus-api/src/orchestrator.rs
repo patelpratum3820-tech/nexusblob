@@ -654,6 +654,18 @@ mod tests {
         assert!(sp.ok);
         assert!(sp.reply.contains("star boy"));
 
+        let sf = run_rust_orchestrator(
+            &OrchestratorRequest {
+                message: "yo open spotify and play sunflower song".into(),
+                input_source: "user_typed".into(),
+            },
+            false,
+        );
+        assert_eq!(sf.layer, "fast_router");
+        assert!(sf.ok);
+        assert!(sf.reply.to_ascii_lowercase().contains("sunflower"));
+        assert!(!sf.reply.to_ascii_lowercase().contains("song"));
+
         let yt_task = plan_visual_web_task("open youtube and sarch for mr.beast than open any vidio").unwrap();
         assert_eq!(yt_task.service, "youtube");
         assert_eq!(yt_task.homepage_url, "https://www.youtube.com");

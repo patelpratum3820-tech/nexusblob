@@ -71,9 +71,8 @@ export class ProcessManager {
     this.isShuttingDown = false;
 
     const rustExe = path.join(baseDir, 'rust', 'target', 'release', 'nexus-api.exe');
-    const useRustPrimary =
-      (process.env.NEXUS_BACKEND_ENGINE || '').trim().toLowerCase() === 'rust' &&
-      fs.existsSync(rustExe);
+    const engineEnv = (process.env.NEXUS_BACKEND_ENGINE || '').trim().toLowerCase();
+    const useRustPrimary = engineEnv !== 'python' && fs.existsSync(rustExe);
 
     if (useRustPrimary) {
       const sidecarPort = await this.findAvailablePort(8766);
