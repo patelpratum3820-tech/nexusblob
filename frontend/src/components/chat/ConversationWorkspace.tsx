@@ -275,7 +275,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         nonActionDraftRef.current = false;
         setInput('');
         setTimeout(() => {
-          void handleSend(promptToUse);
+          void handleSend(promptToUse, true);
         }, 0);
       } else {
         nonActionDraftRef.current = true;
@@ -1001,9 +1001,12 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         has_code_context: !isDirectUserTyped && promptText.includes('[File:'),
       });
       if (!autoSwitchedModel && decision?.selected_model && (!decision.requires_confirmation || decision.is_task_override)) {
-        effectiveModel = decision.selected_model;
-        if (decision.is_task_override) {
-          effectiveConfirmed = true;
+        const isVisionOnly = /\b(moondream|llava)\b/i.test(decision.selected_model);
+        if (!isVisionOnly || Boolean(attachedScreenContext)) {
+          effectiveModel = decision.selected_model;
+          if (decision.is_task_override) {
+            effectiveConfirmed = true;
+          }
         }
       }
       routeReason = decision?.reason;
@@ -1179,12 +1182,12 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     }
   };
 
-  const handleSend = async (overridePrompt?: string) => {
+  const handleSend = async (overridePrompt?: string, forceUserTyped: boolean = false) => {
     const promptText = (overridePrompt ?? input).trim();
     if (!promptText || isBusy) return;
     onDismissSwitchError();
 
-    const isDirectUserTyped = overridePrompt === undefined && !nonActionDraftRef.current;
+    const isDirectUserTyped = (overridePrompt === undefined || forceUserTyped) && !nonActionDraftRef.current;
     nonActionDraftRef.current = false;
     persistDraft(activeConversationId, '');
 
