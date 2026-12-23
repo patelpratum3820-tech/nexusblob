@@ -9,6 +9,7 @@
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
 pub mod adaptive_planner;
+pub mod cdp_client;
 pub mod conversations;
 pub mod ocr_win;
 pub mod ollama_client;
@@ -1551,6 +1552,81 @@ async fn rust_ollama_chat(Json(req): Json<ollama_client::OllamaChatRequest>) -> 
     }
 }
 
+struct MpscSseBody(tokio::sync::mpsc::Receiver<Result<hyper::body::Bytes, std::convert::Infallible>>);
+
+impl hyper::body::Body for MpscSseBody {
+    type Data = hyper::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|opt| opt.map(|res| res.map(hyper::body::Frame::data)))
+    }
+}
+
+async fn rust_ollama_chat_stream(Json(req): Json<ollama_client::OllamaChatRequest>) -> Response {
+    let addr = ollama_client::configured_ollama_addr();
+    match ollama_client::start_chat_sse_stream(addr, req).await {
+        Ok(rx) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::new(MpscSseBody(rx)))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CdpPortQuery {
+    port: Option<u16>,
+}
+
+#[derive(Deserialize)]
+struct CdpOpenTabRequest {
+    url: String,
+    port: Option<u16>,
+}
+
+#[derive(Deserialize)]
+struct CdpCloseTabRequest {
+    id: String,
+    port: Option<u16>,
+}
+
+async fn rust_browser_status(Query(q): Query<CdpPortQuery>) -> Json<cdp_client::CdpStatus> {
+    Json(cdp_client::get_status(q.port.unwrap_or(cdp_client::DEFAULT_CDP_PORT)).await)
+}
+
+async fn rust_browser_tabs(Query(q): Query<CdpPortQuery>) -> Response {
+    match cdp_client::list_tabs(q.port.unwrap_or(cdp_client::DEFAULT_CDP_PORT)).await {
+        Ok(tabs) => (StatusCode::OK, Json(serde_json::json!({ "tabs": tabs, "engine": "rust" }))).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn rust_browser_open(Json(req): Json<CdpOpenTabRequest>) -> Response {
+    match cdp_client::open_tab(req.port.unwrap_or(cdp_client::DEFAULT_CDP_PORT), &req.url).await {
+        Ok(tab) => (StatusCode::OK, Json(tab)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn rust_browser_close(Json(req): Json<CdpCloseTabRequest>) -> Response {
+    match cdp_client::close_tab(req.port.unwrap_or(cdp_client::DEFAULT_CDP_PORT), &req.id).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "closed": true, "id": req.id }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn observe_screen_ocr() -> Response {
     let result = tokio::task::spawn_blocking(ocr_win::observe_primary_screen)
         .await
@@ -1661,6 +1737,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/rust/ollama/health", get(rust_ollama_health))
         .route("/api/rust/ollama/models", get(rust_ollama_models))
         .route("/api/rust/ollama/chat", post(rust_ollama_chat))
+        .route("/api/rust/ollama/chat/stream", post(rust_ollama_chat_stream))
+        .route("/api/rust/browser/status", get(rust_browser_status))
+        .route("/api/rust/browser/tabs", get(rust_browser_tabs))
+        .route("/api/rust/browser/open", post(rust_browser_open))
+        .route("/api/rust/browser/close", post(rust_browser_close))
         .route("/api/observe/screen", post(observe_screen_ocr))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)

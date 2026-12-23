@@ -204,6 +204,97 @@ pub async fn check_health(addr: &str) -> bool {
     )
 }
 
+/// Start a streaming `/api/chat` request and emit Server-Sent Event frames (`data: {...}\n\n`).
+///
+/// Uses a bounded `tokio::sync::mpsc` channel so backpressure is respected and the
+/// upstream Ollama socket closes automatically when the client disconnects.
+pub async fn start_chat_sse_stream(
+    addr: String,
+    req: OllamaChatRequest,
+) -> Result<tokio::sync::mpsc::Receiver<Result<Bytes, std::convert::Infallible>>, String> {
+    let connect = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| format!("Timed out connecting to Ollama at {addr}"))?
+        .map_err(|e| format!("Failed to connect to Ollama at {addr}: {e}"))?;
+
+    let io = TokioIo::new(connect);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| format!("Ollama HTTP handshake failed: {e}"))?;
+
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let mut body_val = serde_json::json!({
+        "model": req.model,
+        "messages": req.messages,
+        "stream": true,
+    });
+    if let Some(ref fmt) = req.format {
+        body_val["format"] = fmt.clone();
+    }
+    let body = serde_json::to_vec(&body_val).map_err(|e| e.to_string())?;
+    let http_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/chat")
+        .header("Host", &addr)
+        .header("Content-Type", "application/json")
+        .body(Full::new(Bytes::from(body)))
+        .map_err(|e| format!("Failed to build Ollama stream request: {e}"))?;
+
+    let res = tokio::time::timeout(Duration::from_secs(15), sender.send_request(http_req))
+        .await
+        .map_err(|_| "Ollama stream request timed out".to_string())?
+        .map_err(|e| format!("Ollama stream request failed: {e}"))?;
+
+    if !res.status().is_success() {
+        return Err(format!("Ollama /api/chat returned HTTP {}", res.status()));
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    let mut incoming = res.into_body();
+    tokio::spawn(async move {
+        let mut buf = String::new();
+        while let Some(frame_res) = incoming.frame().await {
+            let chunk = match frame_res {
+                Ok(frame) => match frame.into_data() {
+                    Ok(bytes) => bytes,
+                    Err(_) => continue,
+                },
+                Err(err) => {
+                    let err_event = serde_json::json!({ "error": err.to_string(), "done": true });
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("data: {err_event}\n\n"))))
+                        .await;
+                    break;
+                }
+            };
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(nl) = buf.find('\n') {
+                let line = buf[..nl].trim().to_string();
+                buf.drain(..=nl);
+                if line.is_empty() {
+                    continue;
+                }
+                let out_frame = format!("data: {line}\n\n");
+                if tx.send(Ok(Bytes::from(out_frame))).await.is_err() {
+                    return; // Client disconnected.
+                }
+            }
+        }
+        let leftover = buf.trim();
+        if !leftover.is_empty() {
+            let _ = tx
+                .send(Ok(Bytes::from(format!("data: {leftover}\n\n"))))
+                .await;
+        }
+        let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n"))).await;
+    });
+
+    Ok(rx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
