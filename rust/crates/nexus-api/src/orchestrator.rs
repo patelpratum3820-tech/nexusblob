@@ -305,7 +305,9 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
         || low.contains("listen")
         || low.contains("put on")
         || low.contains("open any")
-        || low.contains("click");
+        || low.contains("click")
+        || (site == "youtube" && (low.contains("video") || low.contains("vidio")))
+        || (site == "spotify" && (low.contains("song") || low.contains("track")));
 
     for marker in [
         "search for ",
@@ -320,6 +322,7 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
         "start song ",
         "play ",
         "watch ",
+        "open ",
     ] {
         if let Some(pos) = low.find(marker) {
             let mut q = raw[pos + marker.len()..].trim().to_string();
@@ -370,7 +373,15 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
                 }
             }
             q = q.trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',').to_string();
-            if !q.is_empty() {
+            // Skip bare site opens like "open youtube" or "open spotify" so they go to normal launcher.
+            let q_check = q.to_ascii_lowercase();
+            let bare_site = matches!(
+                q_check.as_str(),
+                "spotify" | "spotfy" | "spotyfy" | "spotif" | "youtube" | "youtub" | "utube" | "yt"
+                    | "amazon" | "amezon" | "github" | "wikipedia" | "wiki" | "reddit" | "google" | "gogle"
+                    | "spotify web" | "youtube web"
+            );
+            if !q.is_empty() && !bare_site {
                 return Some((site, q, wants_play));
             }
         }
@@ -681,6 +692,12 @@ mod tests {
         assert!(sf.ok);
         assert!(sf.reply.to_ascii_lowercase().contains("sunflower"));
         assert!(!sf.reply.to_ascii_lowercase().contains("song"));
+
+        let yt = plan_visual_web_task("can you open mr.beast vidio on youtube")
+            .expect("should parse YouTube visual task");
+        assert_eq!(yt.service, "youtube");
+        assert_eq!(yt.query.to_ascii_lowercase(), "mr.beast");
+        assert!(yt.auto_click_result);
 
         let yt_task = plan_visual_web_task("open youtube and sarch for mr.beast than open any vidio").unwrap();
         assert_eq!(yt_task.service, "youtube");
