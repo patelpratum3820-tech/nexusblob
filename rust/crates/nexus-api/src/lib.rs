@@ -9,6 +9,7 @@
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
 pub mod adaptive_planner;
+pub mod ai_core;
 pub mod cdp_client;
 pub mod conversations;
 pub mod ocr_win;
@@ -1533,6 +1534,29 @@ async fn conversations_delete(
     }
 }
 
+async fn rust_ai_status() -> Json<ai_core::AiStatusResponse> {
+    Json(ai_core::build_status().await)
+}
+
+async fn rust_ai_models() -> Json<serde_json::Value> {
+    Json(ai_core::list_installed_models_json().await)
+}
+
+async fn rust_ai_hardware() -> Json<serde_json::Value> {
+    Json(ai_core::build_hardware_snapshot())
+}
+
+async fn rust_ai_chat(Json(req): Json<ai_core::AiChatRequest>) -> Response {
+    match ai_core::handle_chat(req).await {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 async fn rust_ollama_health() -> Json<serde_json::Value> {
     let addr = ollama_client::configured_ollama_addr();
     let online = ollama_client::check_health(&addr).await;
@@ -1947,6 +1971,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/conversations/{id}/branches/{branch_id}/select",
             post(conversations_select_branch),
         )
+        .route("/api/rust/ai/status", get(rust_ai_status))
+        .route("/api/rust/ai/models", get(rust_ai_models))
+        .route("/api/rust/ai/hardware", get(rust_ai_hardware))
+        .route("/api/rust/ai/chat", post(rust_ai_chat))
         .route("/api/rust/ollama/health", get(rust_ollama_health))
         .route("/api/rust/ollama/models", get(rust_ollama_models))
         .route("/api/rust/ollama/chat", post(rust_ollama_chat))
@@ -1982,6 +2010,92 @@ mod tests {
 
     fn test_state() -> AppState {
         AppState::new(8765, Some("test-session-token-123".to_string()), true)
+    }
+
+    #[tokio::test]
+    async fn end_to_end_rust_routes_require_token_and_work() {
+        let app = build_router(test_state());
+
+        // 1. Unauthenticated access to /api/conversations must be rejected with 401.
+        let unauth = Request::builder()
+            .uri("/api/conversations")
+            .header(header::HOST, "127.0.0.1:8765")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(unauth).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authenticated create conversation -> 200 OK.
+        let create_conv = Request::builder()
+            .method(Method::POST)
+            .uri("/api/conversations")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-nexus-token", "test-session-token-123")
+            .body(Body::from(r#"{"title":"Parity Check"}"#))
+            .unwrap();
+        let res = app.clone().oneshot(create_conv).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 3. Authenticated projects list -> 200 OK.
+        let proj = Request::builder()
+            .uri("/api/projects/list")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(proj).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 4. Authenticated resources limits -> 200 OK.
+        let lim = Request::builder()
+            .uri("/api/resources/limits")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(lim).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 5. Authenticated voice status -> 200 OK.
+        let voice = Request::builder()
+            .uri("/api/voice/status")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(voice).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 6. Authenticated Rust AI hardware snapshot -> 200 OK.
+        let hw = Request::builder()
+            .uri("/api/rust/ai/hardware")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(hw).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 7. Authenticated safety gateway blocks untrusted OCR source.
+        let sg = Request::builder()
+            .method(Method::POST)
+            .uri("/api/safety/evaluate")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-nexus-token", "test-session-token-123")
+            .body(Body::from(
+                r#"{"intended_operation":"delete_file","target_label":"Delete","target_object":"file.txt","user_task":"clean up","input_source":"ocr_screen"}"#,
+            ))
+            .unwrap();
+        let res = app.oneshot(sg).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = http_body_util::BodyExt::collect(res.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["decision"], "block");
     }
 
     #[tokio::test]
