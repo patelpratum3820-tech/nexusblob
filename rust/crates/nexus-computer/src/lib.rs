@@ -40,8 +40,8 @@ pub use platform::{
     platform_support_matrix, HardwareCapabilityReport, PlatformAdapterStatus, TargetOs,
 };
 pub use input::{
-    is_dangerous_hotkey, BoundTargetWindow, ControlledInputEngine, InputBackend, InputCommand,
-    InputRejected, MouseButton,
+    is_dangerous_hotkey, BoundTargetWindow, ControlledInputEngine, HeldInputTracker, InputBackend,
+    InputCommand, InputRejected, MouseButton,
 };
 pub use observe::{
     find_ocr_target_center, is_blocked_system_exe, OcrBlock, OcrEngine, OcrSnapshot,
@@ -54,7 +54,8 @@ pub use session::{
 };
 #[cfg(windows)]
 pub use win32_input::{
-    capture_foreground_window, is_desktop_unlocked, primary_screen_size, Win32InputBackend,
+    capture_foreground_window, is_desktop_unlocked, poll_escape_pressed, primary_screen_size,
+    Win32InputBackend,
 };
 
 use nexus_permissions::{PermissionDecision, PermissionEngine, PermissionLevel};

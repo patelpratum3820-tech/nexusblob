@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Adaptive capability profile matching any user's hardware (not hardcoded to one laptop).
@@ -58,10 +58,14 @@ impl TaskState {
     }
 }
 
-/// Global atomic emergency stop — halts active computer-use execution immediately.
+/// Global atomic emergency stop with monotonic generation counter.
+///
+/// Every `trigger()` increments `generation`, preventing delayed actions from a
+/// cancelled sequence from executing even if `reset()` is called afterwards.
 #[derive(Clone, Default)]
 pub struct EmergencyStop {
     stopped: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
 }
 
 impl EmergencyStop {
@@ -70,6 +74,7 @@ impl EmergencyStop {
     }
 
     pub fn trigger(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);
     }
 
@@ -79,6 +84,16 @@ impl EmergencyStop {
 
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// Snapshot the current cancellation generation before starting a sequence.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Returns `true` if `trigger()` has been called since `expected_generation` was captured.
+    pub fn is_cancelled_since(&self, expected_generation: u64) -> bool {
+        self.is_stopped() || self.generation.load(Ordering::SeqCst) != expected_generation
     }
 }
 

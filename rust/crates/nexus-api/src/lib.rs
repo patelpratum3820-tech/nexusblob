@@ -9,6 +9,8 @@
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
 pub mod orchestrator;
+pub mod recovery;
+pub mod safety_gateway;
 pub mod workflows;
 
 use axum::{
@@ -22,8 +24,8 @@ use axum::{
 };
 use hyper_util::rt::TokioIo;
 use nexus_computer::{
-    BoundTargetWindow, ControlledInputEngine, EmergencyStop, InputCommand, InputRejected,
-    InputSource, UnfamiliarAppSessionGate, WindowSnapshot,
+    BoundTargetWindow, ControlledInputEngine, EmergencyStop, HeldInputTracker, InputCommand,
+    InputRejected, InputSource, UnfamiliarAppSessionGate, WindowSnapshot,
 };
 use nexus_core::security::{
     allowed_hosts, constant_time_token_eq, generate_ephemeral_token, is_host_allowed,
@@ -42,6 +44,7 @@ pub struct ComputerControlState {
     pub enabled: AtomicBool,
     pub emergency_stop: EmergencyStop,
     pub session_gate: UnfamiliarAppSessionGate,
+    pub held_inputs: HeldInputTracker,
     pub screen_width: i32,
     pub screen_height: i32,
     pub engine: ControlledInputEngine,
@@ -57,6 +60,7 @@ impl Default for ComputerControlState {
             enabled: AtomicBool::new(false),
             emergency_stop: EmergencyStop::new(),
             session_gate: UnfamiliarAppSessionGate::new(),
+            held_inputs: HeldInputTracker::new(),
             screen_width: w,
             screen_height: h,
             engine: ControlledInputEngine::new(w, h),
@@ -72,6 +76,7 @@ pub struct AppState {
     pub sidecar_addr: Option<Arc<String>>,
     pub computer: Arc<ComputerControlState>,
     pub workflows: workflows::SharedWorkflowStore,
+    pub recovery: recovery::SharedRecoveryStore,
 }
 
 impl AppState {
@@ -103,12 +108,19 @@ impl AppState {
                 workflows::WorkflowStore::open_in_memory()
                     .expect("Failed to open workflow store"),
             ),
+            recovery: Arc::new(
+                recovery::RecoveryStore::open_in_memory()
+                    .expect("Failed to open recovery store"),
+            ),
         }
     }
 
     pub fn with_workflow_db(mut self, path: &std::path::Path) -> Self {
         if let Ok(store) = workflows::WorkflowStore::open_file(path) {
             self.workflows = Arc::new(store);
+        }
+        if let Ok(rstore) = recovery::RecoveryStore::open_file(path) {
+            self.recovery = Arc::new(rstore);
         }
         self
     }
@@ -365,12 +377,44 @@ async fn computer_enable(
     Json(req): Json<ComputerEnableRequest>,
 ) -> Json<ComputerStatusResponse> {
     state.computer.enabled.store(req.enabled, Ordering::SeqCst);
+    if !req.enabled {
+        #[cfg(windows)]
+        {
+            let backend = nexus_computer::Win32InputBackend::new();
+            let _ = state.computer.held_inputs.release_all(&backend);
+        }
+    } else {
+        #[cfg(windows)]
+        {
+            // Independent ESC watcher: polls only while Armed, works even if AI model is busy.
+            let watcher_state = state.clone();
+            tokio::spawn(async move {
+                while watcher_state.computer.enabled.load(Ordering::SeqCst)
+                    && !watcher_state.computer.emergency_stop.is_stopped()
+                {
+                    if nexus_computer::poll_escape_pressed() {
+                        watcher_state.computer.emergency_stop.trigger();
+                        watcher_state.computer.enabled.store(false, Ordering::SeqCst);
+                        let backend = nexus_computer::Win32InputBackend::new();
+                        let _ = watcher_state.computer.held_inputs.release_all(&backend);
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            });
+        }
+    }
     Json(computer_status_payload(&state))
 }
 
 async fn computer_emergency_stop(State(state): State<AppState>) -> Json<ComputerStatusResponse> {
     state.computer.emergency_stop.trigger();
     state.computer.enabled.store(false, Ordering::SeqCst);
+    #[cfg(windows)]
+    {
+        let backend = nexus_computer::Win32InputBackend::new();
+        let _ = state.computer.held_inputs.release_all(&backend);
+    }
     Json(computer_status_payload(&state))
 }
 
@@ -465,15 +509,19 @@ async fn computer_act(
             req.explicit_confirm,
             &req.idempotency_key,
         ) {
-            Ok(()) => (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "ok": true,
-                    "target_window": live_window.title,
-                    "target_exe": live_window.exe_name,
-                })),
-            )
-                .into_response(),
+            Ok(()) => {
+                state.computer.held_inputs.record_dispatch(&req.command);
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "ok": true,
+                        "target_window": live_window.title,
+                        "target_exe": live_window.exe_name,
+                        "held_count": state.computer.held_inputs.held_count(),
+                    })),
+                )
+                    .into_response()
+            }
             Err(reason) => {
                 let (status, msg) = match reason {
                     InputRejected::EmergencyStopped => (
@@ -597,13 +645,16 @@ async fn computer_sequence(
 
     #[cfg(windows)]
     {
+        let start_gen = state.computer.emergency_stop.generation();
         let mut executed = 0usize;
         for step in req.steps {
             let wait_ms = step.delay_ms.min(10_000);
             if wait_ms > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             }
-            if state.computer.emergency_stop.is_stopped() {
+            if state.computer.emergency_stop.is_cancelled_since(start_gen) {
+                let backend = nexus_computer::Win32InputBackend::new();
+                let _ = state.computer.held_inputs.release_all(&backend);
                 return (
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({
@@ -660,6 +711,7 @@ async fn computer_sequence(
                 req.explicit_confirm,
                 "",
             ) {
+                let _ = state.computer.held_inputs.release_all(&backend);
                 return (
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({
@@ -670,6 +722,7 @@ async fn computer_sequence(
                 )
                     .into_response();
             }
+            state.computer.held_inputs.record_dispatch(&step.command);
             executed += 1;
         }
         (
@@ -715,9 +768,10 @@ async fn orchestrator_run(
             let sw = state.computer.screen_width;
             let sh = state.computer.screen_height;
 
+            let start_gen = state.computer.emergency_stop.generation();
             tokio::spawn(async move {
                 let run_step = |cmd: InputCommand| -> bool {
-                    if state_clone.computer.emergency_stop.is_stopped()
+                    if state_clone.computer.emergency_stop.is_cancelled_since(start_gen)
                         || !state_clone.computer.enabled.load(Ordering::SeqCst)
                     {
                         return false;
@@ -1001,6 +1055,175 @@ async fn workflows_outcome(
     }
 }
 
+#[derive(Deserialize)]
+struct RecoveryRecordRequest {
+    operation: String,
+    original_path: String,
+    #[serde(default)]
+    dest_path: String,
+    #[serde(default = "default_journal_move")]
+    recovery_method: String,
+    #[serde(default)]
+    backup_path: String,
+    #[serde(default)]
+    detail: String,
+}
+
+fn default_journal_move() -> String {
+    "journal_move".to_string()
+}
+
+#[derive(Deserialize)]
+struct RecoveryStatusRequest {
+    status: String,
+    #[serde(default)]
+    detail: String,
+}
+
+async fn recovery_list(State(state): State<AppState>) -> Response {
+    match state.recovery.list_entries(50) {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn recovery_record(
+    State(state): State<AppState>,
+    Json(req): Json<RecoveryRecordRequest>,
+) -> Response {
+    match state.recovery.prepare_entry(
+        &req.operation,
+        &req.original_path,
+        &req.dest_path,
+        &req.recovery_method,
+        &req.backup_path,
+        &req.detail,
+    ) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn recovery_update_status(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<RecoveryStatusRequest>,
+) -> Response {
+    match state.recovery.update_status(id, &req.status, &req.detail) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn recovery_undo(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    match state.recovery.undo_entry(id) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(recovery::UndoError::NotFound(e)) => {
+            (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response()
+        }
+        Err(recovery::UndoError::Conflict(e)) => {
+            (StatusCode::CONFLICT, Json(serde_json::json!({ "error": e }))).into_response()
+        }
+        Err(recovery::UndoError::NotRecoverable(e)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(recovery::UndoError::Io(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WaitWindowRequest {
+    #[serde(default)]
+    expected_contains: String,
+    #[serde(default = "default_wait_timeout_ms")]
+    timeout_ms: u64,
+}
+
+fn default_wait_timeout_ms() -> u64 {
+    5000
+}
+
+async fn safety_evaluate(
+    Json(req): Json<safety_gateway::ActionEvaluationRequest>,
+) -> Json<safety_gateway::ActionEvaluationResult> {
+    Json(safety_gateway::evaluate_action(&req))
+}
+
+async fn computer_wait_window(
+    State(state): State<AppState>,
+    Json(req): Json<WaitWindowRequest>,
+) -> Response {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, req);
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({ "ok": false, "error": "Windows only." })),
+        )
+            .into_response();
+    }
+    #[cfg(windows)]
+    {
+        let initial = nexus_computer::capture_foreground_window().ok();
+        let initial_hwnd = initial.as_ref().map(|w| w.hwnd).unwrap_or(0);
+        let needle = req.expected_contains.trim().to_ascii_lowercase();
+        let max_wait = std::time::Duration::from_millis(req.timeout_ms.clamp(200, 15_000));
+        let start = std::time::Instant::now();
+        let start_gen = state.computer.emergency_stop.generation();
+
+        loop {
+            if state.computer.emergency_stop.is_cancelled_since(start_gen) {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "ok": false, "reason": "emergency_stopped" })),
+                )
+                    .into_response();
+            }
+            if let Ok(win) = nexus_computer::capture_foreground_window() {
+                let hay = format!("{} {}", win.title, win.exe_name).to_ascii_lowercase();
+                let matched = if !needle.is_empty() {
+                    hay.contains(&needle)
+                } else {
+                    win.hwnd != 0 && win.hwnd != initial_hwnd
+                };
+                if matched {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "elapsed_ms": start.elapsed().as_millis() as u64,
+                            "window": win,
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            if start.elapsed() >= max_wait {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "reason": "timeout",
+                        "elapsed_ms": start.elapsed().as_millis() as u64,
+                        "window": nexus_computer::capture_foreground_window().ok(),
+                    })),
+                )
+                    .into_response();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+}
+
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
@@ -1046,6 +1269,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/workflows", get(workflows_list).post(workflows_save))
         .route("/api/workflows/{id}/instantiate", post(workflows_instantiate))
         .route("/api/workflows/{id}/outcome", post(workflows_outcome))
+        .route("/api/recovery", get(recovery_list))
+        .route("/api/recovery/record", post(recovery_record))
+        .route("/api/recovery/{id}/status", post(recovery_update_status))
+        .route("/api/recovery/{id}/undo", post(recovery_undo))
+        .route("/api/safety/evaluate", post(safety_evaluate))
+        .route("/api/computer/wait-window", post(computer_wait_window))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)
         .with_state(state.clone())

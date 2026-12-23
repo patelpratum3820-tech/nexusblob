@@ -87,6 +87,16 @@ extern "system" {
     fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
     fn OpenInputDesktop(dw_flags: u32, f_inherit: i32, dw_desired_access: u32) -> isize;
     fn CloseDesktop(h_desktop: isize) -> i32;
+    fn GetAsyncKeyState(v_key: i32) -> i16;
+}
+
+const VK_ESCAPE: i32 = 0x1B;
+
+/// Non-blocking poll for physical ESC key press (only called while computer control is Armed).
+/// Avoids installing a global keyboard hook that could interfere with normal typing.
+pub fn poll_escape_pressed() -> bool {
+    let state = unsafe { GetAsyncKeyState(VK_ESCAPE) };
+    (state as u16 & 0x8000) != 0
 }
 
 #[link(name = "kernel32")]
@@ -324,6 +334,54 @@ impl InputBackend for Win32InputBackend {
                     mouse_input(MOUSEEVENTF_LEFTDOWN, 0),
                     mouse_input(MOUSEEVENTF_LEFTUP, 0),
                 ])
+            }
+            InputCommand::MouseDrag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+            } => {
+                let ok = unsafe { SetCursorPos(*from_x, *from_y) };
+                if ok == 0 {
+                    return Err(format!("SetCursorPos({from_x}, {from_y}) failed."));
+                }
+                send_inputs(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)])?;
+                let steps = 8;
+                for i in 1..=steps {
+                    let nx = from_x + ((to_x - from_x) * i) / steps;
+                    let ny = from_y + ((to_y - from_y) * i) / steps;
+                    let _ = unsafe { SetCursorPos(nx, ny) };
+                    std::thread::sleep(std::time::Duration::from_millis(12));
+                }
+                send_inputs(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)])
+            }
+            InputCommand::MouseDown { x, y, button } => {
+                let ok = unsafe { SetCursorPos(*x, *y) };
+                if ok == 0 {
+                    return Err(format!("SetCursorPos({x}, {y}) failed."));
+                }
+                let down = match button {
+                    MouseButton::Left => MOUSEEVENTF_LEFTDOWN,
+                    MouseButton::Right => MOUSEEVENTF_RIGHTDOWN,
+                    MouseButton::Middle => MOUSEEVENTF_MIDDLEDOWN,
+                };
+                send_inputs(&[mouse_input(down, 0)])
+            }
+            InputCommand::MouseUp { button } => {
+                let up = match button {
+                    MouseButton::Left => MOUSEEVENTF_LEFTUP,
+                    MouseButton::Right => MOUSEEVENTF_RIGHTUP,
+                    MouseButton::Middle => MOUSEEVENTF_MIDDLEUP,
+                };
+                send_inputs(&[mouse_input(up, 0)])
+            }
+            InputCommand::KeyDown { key } => {
+                let vk = map_key_name_to_vk(key)?;
+                send_inputs(&[vk_input(vk, false)])
+            }
+            InputCommand::KeyUp { key } => {
+                let vk = map_key_name_to_vk(key)?;
+                send_inputs(&[vk_input(vk, true)])
             }
             InputCommand::MouseScroll { delta_y } => {
                 // Clamp wheel notch delta to avoid extreme jumps.
