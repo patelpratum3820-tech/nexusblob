@@ -16,6 +16,7 @@ pub mod ocr_win;
 pub mod ollama_client;
 pub mod orchestrator;
 pub mod projects;
+pub mod prompt_enhancer;
 pub mod recovery;
 pub mod resources_limits;
 pub mod safety_gateway;
@@ -1557,6 +1558,12 @@ async fn rust_ai_chat(Json(req): Json<ai_core::AiChatRequest>) -> Response {
     }
 }
 
+async fn rust_ai_enhance_prompt(
+    Json(req): Json<prompt_enhancer::EnhancePromptRequest>,
+) -> Json<prompt_enhancer::EnhancedPromptResponse> {
+    Json(prompt_enhancer::enhance_prompt(&req).await)
+}
+
 async fn rust_ollama_health() -> Json<serde_json::Value> {
     let addr = ollama_client::configured_ollama_addr();
     let online = ollama_client::check_health(&addr).await;
@@ -1975,6 +1982,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/rust/ai/models", get(rust_ai_models))
         .route("/api/rust/ai/hardware", get(rust_ai_hardware))
         .route("/api/rust/ai/chat", post(rust_ai_chat))
+        .route("/api/rust/ai/enhance-prompt", post(rust_ai_enhance_prompt))
         .route("/api/rust/ollama/health", get(rust_ollama_health))
         .route("/api/rust/ollama/models", get(rust_ollama_models))
         .route("/api/rust/ollama/chat", post(rust_ollama_chat))

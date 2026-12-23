@@ -1570,4 +1570,41 @@ export const api = {
       return data;
     },
   },
+  rustAi: {
+    enhancePrompt: async (
+      prompt: string,
+      preferredModel?: string
+    ): Promise<{
+      original_prompt: string;
+      enhanced_prompt: string;
+      steps: string[];
+      is_action_prompt: boolean;
+      model_selection: {
+        is_action_prompt: boolean;
+        enhancer_model: string | null;
+        executor_model: string | null;
+        executor_param_billions: number | null;
+        meets_3b_minimum: boolean;
+        auto_switched: boolean;
+        reason: string;
+      };
+      used_small_model: boolean;
+      advisory_only: boolean;
+      engine: string;
+    }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/rust/ai/enhance-prompt`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          prompt,
+          preferred_model: preferredModel ?? null,
+          use_small_model: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+  },
 };
