@@ -9,6 +9,9 @@
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
 pub mod adaptive_planner;
+pub mod conversations;
+pub mod ocr_win;
+pub mod ollama_client;
 pub mod orchestrator;
 pub mod recovery;
 pub mod safety_gateway;
@@ -16,7 +19,7 @@ pub mod workflows;
 
 use axum::{
     body::Body,
-    extract::{Path as AxumPath, Request, State},
+    extract::{Path as AxumPath, Query, Request, State},
     http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -78,6 +81,7 @@ pub struct AppState {
     pub computer: Arc<ComputerControlState>,
     pub workflows: workflows::SharedWorkflowStore,
     pub recovery: recovery::SharedRecoveryStore,
+    pub conversations: conversations::SharedConversationStore,
 }
 
 impl AppState {
@@ -113,6 +117,10 @@ impl AppState {
                 recovery::RecoveryStore::open_in_memory()
                     .expect("Failed to open recovery store"),
             ),
+            conversations: Arc::new(
+                conversations::ConversationStore::open_in_memory()
+                    .expect("Failed to open conversation store"),
+            ),
         }
     }
 
@@ -122,6 +130,13 @@ impl AppState {
         }
         if let Ok(rstore) = recovery::RecoveryStore::open_file(path) {
             self.recovery = Arc::new(rstore);
+        }
+        self
+    }
+
+    pub fn with_conversations_db(mut self, path: &std::path::Path) -> Self {
+        if let Ok(cstore) = conversations::ConversationStore::open_file(path) {
+            self.conversations = Arc::new(cstore);
         }
         self
     }
@@ -1281,6 +1296,280 @@ async fn planner_replay(
     }
 }
 
+#[derive(Deserialize)]
+struct ConversationSearchQuery {
+    q: String,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct ConversationListQuery {
+    limit: Option<usize>,
+    #[serde(default)]
+    include_archived: bool,
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConversationGetQuery {
+    branch_id: Option<String>,
+}
+
+fn conv_err_response(err: conversations::ConversationError) -> Response {
+    match err {
+        conversations::ConversationError::BadRequest(msg) => {
+            (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "detail": msg }))).into_response()
+        }
+        conversations::ConversationError::NotFound(msg) => {
+            (StatusCode::NOT_FOUND, Json(serde_json::json!({ "detail": msg }))).into_response()
+        }
+        conversations::ConversationError::Db(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "detail": msg })),
+        )
+            .into_response(),
+    }
+}
+
+async fn conversations_search(
+    State(state): State<AppState>,
+    Query(q): Query<ConversationSearchQuery>,
+) -> Response {
+    let query = q.q.trim();
+    if query.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "detail": "Search query cannot be empty" })),
+        )
+            .into_response();
+    }
+    match state.conversations.search_conversations(query, q.limit.unwrap_or(25)) {
+        Ok(hits) => (StatusCode::OK, Json(hits)).into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_list(
+    State(state): State<AppState>,
+    Query(q): Query<ConversationListQuery>,
+) -> Response {
+    match state.conversations.list_conversations(
+        q.limit.unwrap_or(50),
+        q.include_archived,
+        q.project_id.as_deref(),
+    ) {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_create(
+    State(state): State<AppState>,
+    Json(req): Json<conversations::CreateConversationRequest>,
+) -> Response {
+    match state.conversations.create_conversation(
+        &req.title,
+        req.project_id.as_deref(),
+        req.model_name.as_deref(),
+    ) {
+        Ok(conv) => (StatusCode::OK, Json(conv)).into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_get(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<ConversationGetQuery>,
+) -> Response {
+    match state.conversations.get_conversation(&id, q.branch_id.as_deref()) {
+        Ok(Some(conv)) => (StatusCode::OK, Json(conv)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_append_message(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<conversations::AppendMessageRequest>,
+) -> Response {
+    match state.conversations.append_message(&id, &req) {
+        Ok(Some(msg)) => (StatusCode::OK, Json(msg)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_edit_message(
+    State(state): State<AppState>,
+    AxumPath((id, message_id)): AxumPath<(String, i64)>,
+    Json(req): Json<conversations::EditMessageRequest>,
+) -> Response {
+    match state.conversations.edit_user_message(&id, message_id, &req.content) {
+        Ok(Some(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation or message not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_regenerate_message(
+    State(state): State<AppState>,
+    AxumPath((id, message_id)): AxumPath<(String, i64)>,
+) -> Response {
+    match state.conversations.prepare_regenerate(&id, message_id) {
+        Ok(Some(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation or message not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_delete_message(
+    State(state): State<AppState>,
+    AxumPath((id, message_id)): AxumPath<(String, i64)>,
+) -> Response {
+    match state.conversations.delete_message(&id, message_id) {
+        Ok(Some(conv)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "status": "deleted",
+                "message_id": message_id,
+                "conversation": conv
+            })),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation or message not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_select_branch(
+    State(state): State<AppState>,
+    AxumPath((id, branch_id)): AxumPath<(String, String)>,
+) -> Response {
+    match state.conversations.switch_branch(&id, &branch_id) {
+        Ok(Some(conv)) => (StatusCode::OK, Json(conv)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation or branch not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_update(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<conversations::UpdateConversationRequest>,
+) -> Response {
+    match state.conversations.update_conversation(&id, &req) {
+        Ok(Some(conv)) => (StatusCode::OK, Json(conv)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn conversations_delete(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.conversations.delete_conversation(&id) {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "status": "deleted", "id": id })),
+        )
+            .into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Conversation not found" })),
+        )
+            .into_response(),
+        Err(e) => conv_err_response(e),
+    }
+}
+
+async fn rust_ollama_health() -> Json<serde_json::Value> {
+    let addr = ollama_client::configured_ollama_addr();
+    let online = ollama_client::check_health(&addr).await;
+    Json(serde_json::json!({
+        "online": online,
+        "addr": addr,
+        "engine": "rust"
+    }))
+}
+
+async fn rust_ollama_models() -> Response {
+    let addr = ollama_client::configured_ollama_addr();
+    match ollama_client::list_installed_models(&addr).await {
+        Ok(models) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "models": models, "engine": "rust" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e, "models": [] })),
+        )
+            .into_response(),
+    }
+}
+
+async fn rust_ollama_chat(Json(req): Json<ollama_client::OllamaChatRequest>) -> Response {
+    let addr = ollama_client::configured_ollama_addr();
+    match ollama_client::chat_once(&addr, &req).await {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn observe_screen_ocr() -> Response {
+    let result = tokio::task::spawn_blocking(ocr_win::observe_primary_screen)
+        .await
+        .unwrap_or_else(|e| ocr_win::OcrObserveResponse {
+            ok: false,
+            engine: "windows_media_ocr".into(),
+            text: String::new(),
+            lines: vec![],
+            boxes: vec![],
+            error: Some(format!("OCR task join error: {e}")),
+        });
+    let status = if result.ok {
+        StatusCode::OK
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    (status, Json(result)).into_response()
+}
+
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
@@ -1334,6 +1623,45 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/planner/validate", post(planner_validate))
         .route("/api/planner/replay/{id}", post(planner_replay))
         .route("/api/computer/wait-window", post(computer_wait_window))
+        .route("/api/conversations/search", get(conversations_search))
+        .route(
+            "/api/conversations",
+            get(conversations_list).post(conversations_create),
+        )
+        .route(
+            "/api/conversations/",
+            get(conversations_list).post(conversations_create),
+        )
+        .route(
+            "/api/conversations/{id}",
+            get(conversations_get)
+                .patch(conversations_update)
+                .delete(conversations_delete),
+        )
+        .route(
+            "/api/conversations/{id}/messages",
+            post(conversations_append_message),
+        )
+        .route(
+            "/api/conversations/{id}/messages/{message_id}/edit",
+            post(conversations_edit_message),
+        )
+        .route(
+            "/api/conversations/{id}/messages/{message_id}/regenerate",
+            post(conversations_regenerate_message),
+        )
+        .route(
+            "/api/conversations/{id}/messages/{message_id}",
+            delete(conversations_delete_message),
+        )
+        .route(
+            "/api/conversations/{id}/branches/{branch_id}/select",
+            post(conversations_select_branch),
+        )
+        .route("/api/rust/ollama/health", get(rust_ollama_health))
+        .route("/api/rust/ollama/models", get(rust_ollama_models))
+        .route("/api/rust/ollama/chat", post(rust_ollama_chat))
+        .route("/api/observe/screen", post(observe_screen_ocr))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)
         .with_state(state.clone())

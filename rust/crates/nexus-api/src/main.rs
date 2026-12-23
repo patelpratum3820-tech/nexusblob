@@ -29,7 +29,8 @@ async fn main() {
     let token = std::env::var("NEXUS_SESSION_TOKEN").ok();
     let sidecar_addr = std::env::var("NEXUS_PYTHON_SIDECAR_ADDR").ok();
     let state = AppState::with_sidecar(port, token, testing, sidecar_addr.clone())
-        .with_workflow_db(&data_dir.join("nexus_workflows.db"));
+        .with_workflow_db(&data_dir.join("nexus_workflows.db"))
+        .with_conversations_db(&data_dir.join("nexus.db"));
     let shutdown_notify = state.shutdown_signal.clone();
 
     let app = build_router(state);

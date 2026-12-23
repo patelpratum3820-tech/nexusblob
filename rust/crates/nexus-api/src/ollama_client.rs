@@ -1,0 +1,222 @@
+//! Pure-Rust Ollama loopback HTTP/1.1 client (Step 6.2).
+//!
+//! Talks directly to `127.0.0.1:11434` (or `NEXUS_OLLAMA_HOST`) using `hyper`
+//! with zero Python dependency and zero extra crates.
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::{Method, Request};
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::time::Duration;
+use tokio::net::TcpStream;
+
+pub const DEFAULT_OLLAMA_ADDR: &str = "127.0.0.1:11434";
+
+pub fn configured_ollama_addr() -> String {
+    std::env::var("OLLAMA_HOST")
+        .ok()
+        .map(|s| {
+            let trimmed = s.trim();
+            let without_scheme = trimmed
+                .strip_prefix("http://")
+                .or_else(|| trimmed.strip_prefix("https://"))
+                .unwrap_or(trimmed);
+            without_scheme.trim_end_matches('/').to_string()
+        })
+        .filter(|s| !s.is_empty() && (s.starts_with("127.0.0.1") || s.starts_with("localhost")))
+        .unwrap_or_else(|| DEFAULT_OLLAMA_ADDR.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaModelInfo {
+    pub name: String,
+    pub size_bytes: u64,
+    pub parameter_size: Option<String>,
+    pub family: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaChatRequest {
+    pub model: String,
+    pub messages: Vec<OllamaChatMessage>,
+    #[serde(default)]
+    pub stream: bool,
+    pub format: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OllamaChatResponse {
+    pub model: String,
+    pub content: String,
+    pub done: bool,
+    pub eval_count: Option<i64>,
+    pub tokens_per_second: Option<f64>,
+}
+
+async fn send_json(
+    addr: &str,
+    method: Method,
+    path: &str,
+    body: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), String> {
+    let connect = tokio::time::timeout(timeout, TcpStream::connect(addr))
+        .await
+        .map_err(|_| format!("Timed out connecting to Ollama at {addr}"))?
+        .map_err(|e| format!("Failed to connect to Ollama at {addr}: {e}"))?;
+
+    let io = TokioIo::new(connect);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| format!("Ollama HTTP handshake failed: {e}"))?;
+
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let payload = body.unwrap_or_default();
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Host", addr)
+        .header("Content-Type", "application/json")
+        .body(Full::new(Bytes::from(payload)))
+        .map_err(|e| format!("Failed to build Ollama request: {e}"))?;
+
+    let res = tokio::time::timeout(timeout, sender.send_request(req))
+        .await
+        .map_err(|_| "Ollama request timed out".to_string())?
+        .map_err(|e| format!("Ollama request failed: {e}"))?;
+
+    let status = res.status().as_u16();
+    let bytes = res
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| format!("Failed to read Ollama response body: {e}"))?
+        .to_bytes()
+        .to_vec();
+    Ok((status, bytes))
+}
+
+/// List actually installed local models from Ollama `/api/tags`.
+pub async fn list_installed_models(addr: &str) -> Result<Vec<OllamaModelInfo>, String> {
+    let (status, bytes) = send_json(addr, Method::GET, "/api/tags", None, Duration::from_secs(5)).await?;
+    if status != 200 {
+        return Err(format!("Ollama /api/tags returned HTTP {status}"));
+    }
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid JSON from Ollama /api/tags: {e}"))?;
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("models").and_then(Value::as_array) {
+        for item in arr {
+            let name = match item.get("name").and_then(Value::as_str) {
+                Some(n) if !n.is_empty() => n.to_string(),
+                _ => continue,
+            };
+            let size_bytes = item.get("size").and_then(Value::as_u64).unwrap_or(0);
+            let details = item.get("details");
+            let parameter_size = details
+                .and_then(|d| d.get("parameter_size"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let family = details
+                .and_then(|d| d.get("family"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            out.push(OllamaModelInfo {
+                name,
+                size_bytes,
+                parameter_size,
+                family,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Run a non-streaming local chat completion via Ollama `/api/chat`.
+pub async fn chat_once(
+    addr: &str,
+    req: &OllamaChatRequest,
+) -> Result<OllamaChatResponse, String> {
+    let mut body_val = serde_json::json!({
+        "model": req.model,
+        "messages": req.messages,
+        "stream": false,
+    });
+    if let Some(ref fmt) = req.format {
+        body_val["format"] = fmt.clone();
+    }
+    let body = serde_json::to_vec(&body_val).map_err(|e| e.to_string())?;
+    let (status, bytes) = send_json(
+        addr,
+        Method::POST,
+        "/api/chat",
+        Some(body),
+        Duration::from_secs(120),
+    )
+    .await?;
+    if status != 200 {
+        let text = String::from_utf8_lossy(&bytes);
+        return Err(format!("Ollama /api/chat returned HTTP {status}: {text}"));
+    }
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid JSON from Ollama /api/chat: {e}"))?;
+    let content = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let eval_count = val.get("eval_count").and_then(Value::as_i64);
+    let eval_duration_ns = val.get("eval_duration").and_then(Value::as_f64);
+    let tokens_per_second = match (eval_count, eval_duration_ns) {
+        (Some(c), Some(ns)) if ns > 0.0 => Some(((c as f64) / (ns / 1e9) * 10.0).round() / 10.0),
+        _ => None,
+    };
+    Ok(OllamaChatResponse {
+        model: val
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or(&req.model)
+            .to_string(),
+        content,
+        done: val.get("done").and_then(Value::as_bool).unwrap_or(true),
+        eval_count,
+        tokens_per_second,
+    })
+}
+
+/// Check if Ollama loopback daemon is reachable right now.
+pub async fn check_health(addr: &str) -> bool {
+    matches!(
+        send_json(addr, Method::GET, "/api/tags", None, Duration::from_secs(2)).await,
+        Ok((200, _))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_ollama_addr_is_loopback() {
+        let addr = configured_ollama_addr();
+        assert!(addr.starts_with("127.0.0.1") || addr.starts_with("localhost"));
+    }
+
+    #[tokio::test]
+    async fn unreachable_port_returns_clean_error() {
+        let res = list_installed_models("127.0.0.1:1").await;
+        assert!(res.is_err());
+    }
+}
