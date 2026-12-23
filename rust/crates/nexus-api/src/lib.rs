@@ -877,6 +877,19 @@ async fn orchestrator_run(
                                 button: nexus_computer::MouseButton::Left,
                             });
                         }
+                        // If the click opened a Playlist/Album page (like "Top Trending Songs"),
+                        // click the big green Play button under the cover art.
+                        tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+                        let px = (sw as f32 * 0.095) as i32;
+                        let py = (sh as f32 * 0.555) as i32;
+                        if run_step(InputCommand::MouseMove { x: px, y: py }) {
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                            let _ = run_step(InputCommand::MouseClick {
+                                x: px,
+                                y: py,
+                                button: nexus_computer::MouseButton::Left,
+                            });
+                        }
                     }
                     return;
                 }
