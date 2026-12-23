@@ -38,12 +38,13 @@ Instead of blindly forwarding action commands to an unconstrained chat model or 
 
 ## What NexusBlob Can Do (User Guide)
 
-- **Open Apps & Play Songs / Videos:** Type natural requests in chat such as:
-  - *"open spotify and play starboy song"*
-  - *"open youtube and play mr beast"*
+- **Open Apps & Play Songs / Videos:** Type or speak natural requests such as:
+  - *"open spotify and play starboy song"* (supports songs **and** playlists!)
+  - *"can you open mr.beast video on youtube"*
   - *"search amazon for mechanical keyboard"*
-  - Also supports **Google**, **GitHub**, **Wikipedia**, **Reddit**, and allowlisted desktop apps.
-- **Smart Auto 3B+ Model Switching:** When you send an action prompt (`open`, `play`, `search`, etc.), NexusBlob automatically selects your smallest installed **3B+ parameter model** (leaving your choice untouched if you already selected a larger model) and prepares detailed task steps **behind the scenes** so you only see a clean, friendly reply (e.g. *"Yes! Opening Spotify and playing 'Starboy'."*).
+  - Works from **Chat**, **Today Overview** (auto-sends immediately on Enter), **Voice Studio**, and **Regenerate**. Also supports **Google**, **GitHub**, **Wikipedia**, **Reddit**, and allowlisted desktop apps.
+- **Smart Auto 3B+ Model Switching & Clean Replies:** Action prompts (`open`, `play`, `search`, `watch`, `listen`, etc.) automatically switch to your smallest installed **3B+ parameter model** (without overwriting larger choices or letting vision-only models hijack text chat). Task planning happens behind the scenes so replies stay clean and minimal — just the **new `NB` logo**, model name, and a short confirmation.
+- **One-Click Rust Launcher (`NexusBlob.exe`):** Double-clicking `NexusBlob.exe` (or `NEXUS.exe`) automatically defaults to the **Rust primary backend** (`:8765`), clears stale lockfiles safely, and opens without a console window.
 - **Safe Mouse & Keyboard Control:** Enable or disable control anytime from **Actions & Routines → Enable Control**. Supports moving, clicking, scrolling, dragging, typing, and hotkeys with idle auto-lock. Press **`ESC`** at any time (or click **Emergency Stop**) to cancel immediately and release any held inputs.
 - **Only Installed Models + `.gguf` Finder:** The model dropdown only lists models actually downloaded on your PC. Use **Settings → AI & Hardware → Find .gguf on PC** to scan and import local `.gguf` files into `backend/models/`.
 - **Keep Typing While AI Thinks:** Draft and prepare your next prompt even while a response is generating.
