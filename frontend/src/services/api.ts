@@ -1573,7 +1573,8 @@ export const api = {
   rustAi: {
     enhancePrompt: async (
       prompt: string,
-      preferredModel?: string
+      preferredModel?: string,
+      useSmallModel: boolean = false
     ): Promise<{
       original_prompt: string;
       enhanced_prompt: string;
@@ -1599,7 +1600,7 @@ export const api = {
         body: JSON.stringify({
           prompt,
           preferred_model: preferredModel ?? null,
-          use_small_model: true,
+          use_small_model: useSmallModel,
         }),
       });
       const data = await res.json().catch(() => ({}));

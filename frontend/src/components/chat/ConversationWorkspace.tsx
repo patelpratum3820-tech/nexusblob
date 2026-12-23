@@ -675,26 +675,43 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     }
 
     // Unified NexusBlob Orchestrator (Layers 1–3 + Safety Gateway, strictly user-typed only)
+    let autoSwitchedModel: string | null = null;
     if (isDirectUserTyped) {
-      // Keep the 2-AI enhanced plan internal for the AI only (never dump raw steps to the user).
-      if (/\b(open|play|search|watch|listen|launch|go to|click|scroll|type|navigate)\b/i.test(promptText)) {
+      const looksLikeAction = /\b(open|play|search|watch|listen|launch|go to|click|scroll|type|navigate)\b/i.test(promptText);
+      // Fast instant model check + internal 2-AI brief (does not block Ollama for simple web/app actions).
+      if (looksLikeAction) {
         try {
-          const enhanced = await api.rustAi.enhancePrompt(promptText, selectedModel);
+          const enhanced = await api.rustAi.enhancePrompt(promptText, selectedModel, false);
           const sel = enhanced.model_selection;
           if (sel.auto_switched && sel.executor_model) {
+            autoSwitchedModel = sel.executor_model;
             onUpdateModelSync(sel.executor_model);
             onActiveRoutedModelChange?.(sel.executor_model);
-            // Also switch the active backend model so Auto mode moves off <3B models like Moondream.
-            void api.ai.switchModel(sel.executor_model).catch(() => {});
           }
         } catch (_) {}
       }
 
       let orchRes: Awaited<ReturnType<typeof api.orchestrator.run>> | null = null;
+      let orchErrMsg: string | null = null;
       try {
         orchRes = await api.orchestrator.run(promptText, { inputSource: 'user_typed' });
-      } catch (_) {
+      } catch (err: any) {
         orchRes = null;
+        orchErrMsg = err?.message || 'Action router unreachable';
+      }
+
+      // If an action request failed to reach the Rust orchestrator, surface the real error
+      // instead of silently falling through to a chat LLM that claims it has no PC control.
+      if (!orchRes && orchErrMsg && looksLikeAction && /\b(spotify|spotfy|youtube|youtub|amazon|google|github|reddit|wikipedia)\b/i.test(promptText)) {
+        const replyText = `[Notice: Could not run action (${orchErrMsg}). Make sure NexusBlob Rust backend is running.]`;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, content: replyText, model: 'level2-actions', provider: 'orchestrator', isMock: false, status: 'failed' }
+              : m
+          )
+        );
+        return;
       }
 
       if (orchRes?.handled) {
@@ -957,18 +974,21 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    let effectiveModel = selectedModel;
+    let effectiveModel = autoSwitchedModel || selectedModel;
     let effectiveConfirmed = isConfirmed;
     let routeReason: string | undefined;
     try {
+      if (autoSwitchedModel) {
+        await api.ai.switchModel(autoSwitchedModel).catch(() => {});
+      }
       const decision = await api.ai.routeDecision({
         prompt: promptText,
-        current_model: selectedModel,
-        auto_routing: autoRouting,
+        current_model: effectiveModel,
+        auto_routing: autoSwitchedModel ? false : autoRouting,
         active_tab: activeProject ? 'projects' : 'chat',
         has_code_context: !isDirectUserTyped && promptText.includes('[File:'),
       });
-      if (decision?.selected_model && (!decision.requires_confirmation || decision.is_task_override)) {
+      if (!autoSwitchedModel && decision?.selected_model && (!decision.requires_confirmation || decision.is_task_override)) {
         effectiveModel = decision.selected_model;
         if (decision.is_task_override) {
           effectiveConfirmed = true;
