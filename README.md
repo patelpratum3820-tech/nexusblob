@@ -14,7 +14,7 @@
 [![Migration: Sidecar Active](https://img.shields.io/badge/Sidecar-Python%20Migrating-yellow.svg)](backend/)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB.svg)](https://react.dev/)
-[![Tests: Rust 76 + TS 10](https://img.shields.io/badge/Tests-86%20Passing-brightgreen.svg)](docs/TESTING.md)
+[![Tests: Rust 86 + TS 10](https://img.shields.io/badge/Tests-96%20Passing-brightgreen.svg)](docs/TESTING.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 <br/>
@@ -38,19 +38,29 @@ Instead of blindly forwarding action commands to an unconstrained chat model or 
 
 ## What NexusBlob Can Do (User Guide)
 
-- **Open Apps & Play Songs / Videos:** Type or speak natural requests such as:
-  - *"open spotify and play starboy song"* (supports songs **and** playlists!)
-  - *"can you open mr.beast video on youtube"*
-  - *"search amazon for mechanical keyboard"*
-  - Works from **Chat**, **Today Overview** (auto-sends immediately on Enter), **Voice Studio**, and **Regenerate**. Also supports **Google**, **GitHub**, **Wikipedia**, **Reddit**, and allowlisted desktop apps.
-- **Smart Auto 3B+ Model Switching & Clean Replies:** Action prompts (`open`, `play`, `search`, `watch`, `listen`, etc.) automatically switch to your smallest installed **3B+ parameter model** (without overwriting larger choices or letting vision-only models hijack text chat). Task planning happens behind the scenes so replies stay clean and minimal — just the **new `NB` logo**, model name, and a short confirmation.
-- **One-Click Rust Launcher (`NexusBlob.exe`):** Double-clicking `NexusBlob.exe` (or `NEXUS.exe`) automatically defaults to the **Rust primary backend** (`:8765`), clears stale lockfiles safely, and opens without a console window.
-- **Safe Mouse & Keyboard Control:** Enable or disable control anytime from **Actions & Routines → Enable Control**. Supports moving, clicking, scrolling, dragging, typing, and hotkeys with idle auto-lock. Press **`ESC`** at any time (or click **Emergency Stop**) to cancel immediately and release any held inputs.
-- **Only Installed Models + `.gguf` Finder:** The model dropdown only lists models actually downloaded on your PC. Use **Settings → AI & Hardware → Find .gguf on PC** to scan and import local `.gguf` files into `backend/models/`.
-- **Keep Typing While AI Thinks:** Draft and prepare your next prompt even while a response is generating.
-- **Local Chat History, Branching & Projects:** Search saved conversations with SQLite FTS5, edit past user messages into revision branches, and track projects locally.
-- **Offline Voice & Screen Tools:** Push-to-Talk defaults **OFF** (voice cloning is strictly disabled). Offline Windows SAPI text-to-speech (`Speak` / `Stop`) supports instant interruption, and the Rust backend includes offline Windows OCR (`Windows.Media.Ocr`).
-- **Safety & Recovery Foundations:** Includes a deterministic **Safety Gateway** (blocks untrusted shell commands and prompt-injection triggers), a crash-safe **Recovery Journal** (conflict-aware undo for tracked operations), and a **transparent click-through overlay**.
+> **Status: Active Development (Work in Progress)** — Whole-PC computer-use features are actively being built and tested on Windows. The Rust core, safety engine, and voice/desktop foundations below work today, while deeper visual/accessibility automation is still evolving.
+
+### Works Right Now
+- **Open Apps, Websites & Play Songs / Videos:** Type or speak natural requests such as:
+  - *"open spotify and play starboy song"* (supports songs **and** playlists, clean `%20` URL encoding, and auto-focuses the browser before clicking/typing)
+  - *"can you open mr.beast video on youtube"* (scrolls past the top sponsored ad before clicking the first video)
+  - *"open notepad and type hello world"* or *"type hello world in notepad"* (reuses an open Notepad window or launches a new one)
+  - *"search amazon for mechanical keyboard"* — also supports **Google**, **GitHub**, **Wikipedia**, **Reddit**, and allowlisted desktop apps.
+- **Hands-Free Voice Studio (`Alt+Shift+V`):** Click **Push to Talk**, speak, and it **auto-stops after silence** (configurable **`1–5s` timer** in **Settings → Mini Blob & Voice**), auto-clears before your next command, includes a **Cancel** button if you misspeak, executes commands like Chat, speaks replies when Voice is enabled, and stores transcripts in SQLite history.
+- **Hardware-Aware Model Switching & Clean Replies:** Action prompts (`open`, `play`, `search`, etc.) pick a suitable non-vision **3B+ local model** only when it fits safely above the **`2.0 GB`** RAM reserve (never lets vision-only models hijack text chat). Internal task steps stay hidden so replies stay clean and minimal.
+- **One-Click Rust Launcher (`NexusBlob.exe`):** Double-clicking `NexusBlob.exe` (or `NEXUS.exe`) defaults to the **Rust primary backend** (`:8765`), clears stale lockfiles safely, and restores your saved `Enable Control` preference at startup.
+- **Universal Win32 Desktop Control & Safety:** Live window enumeration, activate/minimize/maximize/restore/close/resize, cursor position, multi-monitor virtual desktop bounds, per-monitor DPI scaling, horizontal/vertical scroll, mouse drag/click, and keyboard typing — all gated by **Enable Control**, idle auto-lock, and instant **`ESC` Emergency Stop** (releases all held mouse buttons and keys).
+- **Regenerate Safety & Action State:** Persistent SQLite **`ActionExecutionState`** (`CREATED → APPROVAL_REQUIRED → APPROVED → RUNNING → SUCCEEDED | FAILED | CANCELLED | UNKNOWN`) prevents **Regenerate Response** from repeating completed actions; explicit retry is allowed only for `FAILED` or `CANCELLED`.
+- **Hardened Browser/CDP Security:** Strictly validates loopback CDP WebSocket URLs and Origins, enforces HTTPS-only navigation, and redacts sensitive OAuth/session query parameters before exposing tab URLs.
+- **Local Workspace Tools:** Only installed models in the dropdown, one-click `.gguf` PC scanner, draft while AI thinks, SQLite FTS5 chat search, revision branching, Projects CRUD, offline Windows OCR (`Windows.Media.Ocr`), Recovery Journal, and click-through desktop overlay.
+
+### Coming Next on `main` (In Progress)
+- Live **Windows UI Automation (`IUIAutomation`)** tree inspection for accessible desktop buttons/fields (reducing reliance on screen coordinates).
+- Full **pure-Rust CDP WebSocket DOM** interaction (skipping ads/elements accurately by DOM label, e.g., `"Sponsored"`).
+- **Local Gallery Photo Finder** (search approved `Pictures` folders by image content using local vision models).
+- **Recovery Center & Recycle Bin UI** inside both the main workspace and **MINI BLOB**.
+- Expanded live cross-app acceptance tests (Calculator, File Explorer, VS Code, Settings, 125%–200% DPI scaling, multi-monitor drag).
+- Complete retirement of the remaining Python sidecar (`:8766`) routes once Rust parity is verified.
 
 ---
 

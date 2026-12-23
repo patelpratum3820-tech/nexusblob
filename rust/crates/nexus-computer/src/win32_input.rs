@@ -23,6 +23,21 @@ const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
 const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
 const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
 const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+const MOUSEEVENTF_HWHEEL: u32 = 0x01000;
+
+/// Send a horizontal scroll wheel event (positive = right, negative = left).
+pub fn scroll_horizontal(delta_x: i32) -> Result<(), String> {
+    let clamped = delta_x.clamp(-1200, 1200);
+    if clamped == 0 {
+        return Ok(());
+    }
+    let inp = mouse_input(MOUSEEVENTF_HWHEEL, clamped as u32);
+    let sent = unsafe { SendInput(1, &inp, std::mem::size_of::<INPUT>() as i32) };
+    if sent != 1 {
+        return Err("Win32 SendInput failed for horizontal scroll.".into());
+    }
+    Ok(())
+}
 
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 const KEYEVENTF_UNICODE: u32 = 0x0004;
@@ -33,6 +48,7 @@ const SM_CYSCREEN: i32 = 1;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const DESKTOP_SWITCHDESKTOP: u32 = 0x0100;
 
+#[allow(clippy::upper_case_acronyms)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct MOUSEINPUT {
@@ -44,6 +60,7 @@ struct MOUSEINPUT {
     dw_extra_info: usize,
 }
 
+#[allow(clippy::upper_case_acronyms)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct KEYBDINPUT {
@@ -54,6 +71,7 @@ struct KEYBDINPUT {
     dw_extra_info: usize,
 }
 
+#[allow(clippy::upper_case_acronyms)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct HARDWAREINPUT {
@@ -70,6 +88,7 @@ union INPUT_UNION {
     hi: HARDWAREINPUT,
 }
 
+#[allow(clippy::upper_case_acronyms)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct INPUT {

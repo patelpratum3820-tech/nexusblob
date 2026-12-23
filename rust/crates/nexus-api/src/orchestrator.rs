@@ -204,7 +204,7 @@ pub fn percent_encode_query(input: &str) -> String {
     for b in input.trim().bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(b as char),
-            b' ' => out.push('+'),
+            b' ' => out.push_str("%20"),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -372,7 +372,13 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
                     break;
                 }
             }
-            q = q.trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',').to_string();
+            q = q
+                .replace(['+', '='], " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',')
+                .to_string();
             // Skip bare site opens like "open youtube" or "open spotify" so they go to normal launcher.
             let q_check = q.to_ascii_lowercase();
             let bare_site = matches!(
@@ -383,6 +389,66 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
             );
             if !q.is_empty() && !bare_site {
                 return Some((site, q, wants_play));
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenAndTypeTask {
+    pub app_name: &'static str,
+    pub exe: &'static str,
+    pub text: String,
+}
+
+/// Detect allowlisted "open <notepad/notebook> and type <text>" OR "type <text> in notepad".
+pub fn plan_open_and_type_task(raw: &str) -> Option<OpenAndTypeTask> {
+    let trimmed = raw.trim();
+    let low = trimmed.to_ascii_lowercase();
+    let is_notepad = low.contains("notepad") || low.contains("notebook") || low.contains("note pad");
+    if !is_notepad {
+        return None;
+    }
+
+    // Form 1: "open notepad and type hello world"
+    if low.contains("open") {
+        for marker in [" and type ", " then type ", " than type ", " type "] {
+            if let Some(pos) = low.find(marker) {
+                let text = trimmed[pos + marker.len()..]
+                    .trim()
+                    .trim_matches(|c: char| c == '"' || c == '\'')
+                    .to_string();
+                if !text.is_empty() {
+                    return Some(OpenAndTypeTask {
+                        app_name: "Notepad",
+                        exe: "notepad.exe",
+                        text,
+                    });
+                }
+            }
+        }
+    }
+
+    // Form 2: "type hello world in notepad" / "write hello world into notebook"
+    for prefix in ["type ", "tyep ", "write "] {
+        if let Some(start) = low.find(prefix) {
+            let after = &trimmed[start + prefix.len()..];
+            let after_low = after.to_ascii_lowercase();
+            for sep in [" in notepad", " into notepad", " on notepad", " in notebook", " into notebook", " in note pad"] {
+                if let Some(end) = after_low.find(sep) {
+                    let text = after[..end]
+                        .trim()
+                        .trim_matches(|c: char| c == '"' || c == '\'')
+                        .to_string();
+                    if !text.is_empty() {
+                        return Some(OpenAndTypeTask {
+                            app_name: "Notepad",
+                            exe: "notepad.exe",
+                            text,
+                        });
+                    }
+                }
             }
         }
     }
@@ -698,6 +764,16 @@ mod tests {
         assert_eq!(yt.service, "youtube");
         assert_eq!(yt.query.to_ascii_lowercase(), "mr.beast");
         assert!(yt.auto_click_result);
+
+        let np = plan_open_and_type_task("Open Notebook and Type Hello World")
+            .expect("should parse Notepad/Notebook open and type");
+        assert_eq!(np.exe, "notepad.exe");
+        assert_eq!(np.text, "Hello World");
+
+        let np2 = plan_open_and_type_task("tyep hello world in notepad")
+            .expect("should parse 'type X in notepad' form");
+        assert_eq!(np2.exe, "notepad.exe");
+        assert_eq!(np2.text, "hello world");
 
         let yt_task = plan_visual_web_task("open youtube and sarch for mr.beast than open any vidio").unwrap();
         assert_eq!(yt_task.service, "youtube");

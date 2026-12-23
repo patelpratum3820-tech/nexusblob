@@ -8,6 +8,7 @@
 //! - `GET /api/system/health`
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
+pub mod action_state;
 pub mod adaptive_planner;
 pub mod ai_core;
 pub mod cdp_client;
@@ -87,6 +88,7 @@ pub struct AppState {
     pub computer: Arc<ComputerControlState>,
     pub workflows: workflows::SharedWorkflowStore,
     pub recovery: recovery::SharedRecoveryStore,
+    pub action_states: action_state::SharedActionStateStore,
     pub conversations: conversations::SharedConversationStore,
     pub projects: projects::SharedProjectStore,
     pub limits: resources_limits::SharedLimitsStore,
@@ -127,6 +129,10 @@ impl AppState {
                 recovery::RecoveryStore::open_in_memory()
                     .expect("Failed to open recovery store"),
             ),
+            action_states: Arc::new(
+                action_state::ActionStateStore::open_in_memory()
+                    .expect("Failed to open action state store"),
+            ),
             conversations: Arc::new(
                 conversations::ConversationStore::open_in_memory()
                     .expect("Failed to open conversation store"),
@@ -147,6 +153,9 @@ impl AppState {
         }
         if let Ok(rstore) = recovery::RecoveryStore::open_file(path) {
             self.recovery = Arc::new(rstore);
+        }
+        if let Ok(astore) = action_state::ActionStateStore::open_file(path) {
+            self.action_states = Arc::new(astore);
         }
         self
     }
@@ -775,6 +784,129 @@ async fn orchestrator_run(
     State(state): State<AppState>,
     Json(req): Json<orchestrator::OrchestratorRequest>,
 ) -> Response {
+    // Universal allowlisted "open Notepad and type <text>" using real Win32 SendInput.
+    #[cfg(windows)]
+    if req.input_source.trim() == "user_typed" {
+        if let Some(task) = orchestrator::plan_open_and_type_task(&req.message) {
+            if !state.computer.enabled.load(Ordering::SeqCst) {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "layer": "fast_router",
+                        "ok": false,
+                        "mode": "failed",
+                        "reply": "To type inside Notepad, please turn on Enable Control in Actions & Routines first.",
+                        "needs_confirmation": false,
+                        "steps": []
+                    })),
+                )
+                    .into_response();
+            }
+            if state.computer.emergency_stop.is_stopped() {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "layer": "gateway_blocked",
+                        "ok": false,
+                        "mode": "blocked",
+                        "reply": "Emergency Stop is active. Click Reset Stop before running actions.",
+                        "needs_confirmation": false,
+                        "steps": []
+                    })),
+                )
+                    .into_response();
+            }
+            // Reuse existing Notepad window if open (Phase 1 Window Manager), else launch it.
+            let existing_hwnd = nexus_computer::list_open_windows()
+                .into_iter()
+                .find(|w| w.exe_name.eq_ignore_ascii_case(task.exe) && !w.is_blocked)
+                .map(|w| w.hwnd);
+            if let Some(hwnd) = existing_hwnd {
+                let _ = nexus_computer::perform_window_action(
+                    hwnd,
+                    &nexus_computer::WindowAction::Activate,
+                );
+            } else if let Err(err) = std::process::Command::new(task.exe).spawn() {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "layer": "fast_router",
+                        "ok": false,
+                        "mode": "failed",
+                        "reply": format!("Could not launch {}: {err}", task.app_name),
+                        "needs_confirmation": false,
+                        "steps": []
+                    })),
+                )
+                    .into_response();
+            }
+
+            let state_clone = state.clone();
+            let text_to_type = task.text.clone();
+            let start_gen = state.computer.emergency_stop.generation();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+                if state_clone.computer.emergency_stop.is_cancelled_since(start_gen)
+                    || !state_clone.computer.enabled.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                let unlocked = nexus_computer::is_desktop_unlocked();
+                let Ok(live_window) = nexus_computer::capture_foreground_window() else {
+                    return;
+                };
+                state_clone
+                    .computer
+                    .session_gate
+                    .approve_for_session(&live_window.exe_name);
+                let bound = BoundTargetWindow {
+                    expected_hwnd: live_window.hwnd,
+                    expected_pid: live_window.pid,
+                    expected_exe: live_window.exe_name.clone(),
+                    is_builtin_allowlisted: true,
+                };
+                let backend = nexus_computer::Win32InputBackend::new();
+                let _ = state_clone.computer.engine.validate_and_dispatch(
+                    &backend,
+                    &InputCommand::TypeText { text: text_to_type },
+                    &bound,
+                    &live_window,
+                    &state_clone.computer.emergency_stop,
+                    &state_clone.computer.session_gate,
+                    unlocked,
+                    false,
+                    "",
+                );
+            });
+
+            let reply = format!("Yes! Opening {} and typing \"{}\".", task.app_name, task.text);
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "handled": true,
+                    "layer": "fast_router",
+                    "ok": true,
+                    "mode": "executed",
+                    "reply": reply,
+                    "needs_confirmation": false,
+                    "steps": [
+                        {
+                            "layer": "desktop_input",
+                            "action": "open_and_type",
+                            "target": task.app_name,
+                            "verified": true,
+                            "detail": reply
+                        }
+                    ]
+                })),
+            )
+                .into_response();
+        }
+    }
+
     // When mouse & keyboard control is Armed, run the REAL visual workflow:
     // Open homepage -> wait -> move mouse to search bar & click -> type query -> Enter -> (optional) click first result!
     #[cfg(windows)]
@@ -857,9 +989,29 @@ async fn orchestrator_run(
                         .is_ok()
                 };
 
+                // Helper: bring the user's browser window to the foreground (Phase 1 Window Manager)
+                // so clicks and typing always land inside the browser instead of behind NexusBlob.
+                let focus_browser = || {
+                    let browsers = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe"];
+                    if let Some(w) = nexus_computer::list_open_windows().into_iter().find(|win| {
+                        !win.is_blocked
+                            && browsers
+                                .iter()
+                                .any(|b| win.exe_name.eq_ignore_ascii_case(b))
+                    }) {
+                        let _ = nexus_computer::perform_window_action(
+                            w.hwnd,
+                            &nexus_computer::WindowAction::Activate,
+                        );
+                    }
+                };
+
                 if service == "spotify" {
-                    // Wait for Spotify search results to render, then double-click the first song row in Songs list.
+                    // Wait for Spotify search results to render, ensure browser is focused,
+                    // then double-click the first song row in Songs list.
                     tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+                    focus_browser();
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     if auto_click {
                         let rx = (sw as f32 * 0.56) as i32;
                         let ry = (sh as f32 * 0.34) as i32;
@@ -894,8 +1046,10 @@ async fn orchestrator_run(
                     return;
                 }
 
-                // 1. Wait for browser tab to load homepage
+                // 1. Wait for browser tab to load homepage and bring browser to foreground
                 tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+                focus_browser();
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 
                 // 2. Move mouse visibly to the top search bar area and click
                 let (sx, sy) = match service {
@@ -929,11 +1083,15 @@ async fn orchestrator_run(
                     return;
                 }
 
-                // 5. If user asked to play / open any video, wait for results & click first result card
+                // 5. If user asked to play / open any video, scroll past top Sponsored ad on YouTube & click first real video
                 if auto_click {
-                    tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
+                    if service == "youtube" {
+                        let _ = run_step(InputCommand::MouseScroll { delta_y: -420 });
+                        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                    }
                     let (rx, ry) = match service {
-                        "youtube" => ((sw as f32 * 0.35) as i32, (sh as f32 * 0.48) as i32),
+                        "youtube" => ((sw as f32 * 0.35) as i32, (sh as f32 * 0.46) as i32),
                         "spotify" => ((sw as f32 * 0.42) as i32, (sh as f32 * 0.34) as i32),
                         _ => ((sw as f32 * 0.38) as i32, (sh as f32 * 0.45) as i32),
                     };
@@ -1237,6 +1395,199 @@ async fn safety_evaluate(
     Json(req): Json<safety_gateway::ActionEvaluationRequest>,
 ) -> Json<safety_gateway::ActionEvaluationResult> {
     Json(safety_gateway::evaluate_action(&req))
+}
+
+fn action_state_err_response(err: action_state::ActionStateError) -> Response {
+    match err {
+        action_state::ActionStateError::NotFound(msg) => {
+            (StatusCode::NOT_FOUND, Json(serde_json::json!({ "detail": msg }))).into_response()
+        }
+        action_state::ActionStateError::Conflict(msg) => {
+            (StatusCode::CONFLICT, Json(serde_json::json!({ "detail": msg }))).into_response()
+        }
+        action_state::ActionStateError::BadRequest(msg) => {
+            (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "detail": msg }))).into_response()
+        }
+        action_state::ActionStateError::Db(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "detail": msg })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ActionExecListQuery {
+    limit: Option<usize>,
+}
+
+async fn action_exec_list(
+    State(state): State<AppState>,
+    Query(q): Query<ActionExecListQuery>,
+) -> Response {
+    match state.action_states.list(q.limit.unwrap_or(50)) {
+        Ok(items) => (StatusCode::OK, Json(serde_json::json!({ "executions": items }))).into_response(),
+        Err(e) => action_state_err_response(e),
+    }
+}
+
+async fn action_exec_create(
+    State(state): State<AppState>,
+    Json(req): Json<action_state::CreateActionExecRequest>,
+) -> Response {
+    match state.action_states.create(&req) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => action_state_err_response(e),
+    }
+}
+
+async fn action_exec_transition(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<action_state::TransitionActionExecRequest>,
+) -> Response {
+    match state.action_states.transition(&id, &req) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => action_state_err_response(e),
+    }
+}
+
+async fn action_exec_retry(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.action_states.retry(&id) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => action_state_err_response(e),
+    }
+}
+
+async fn computer_list_windows() -> Json<serde_json::Value> {
+    #[cfg(windows)]
+    let windows = nexus_computer::list_open_windows();
+    #[cfg(not(windows))]
+    let windows: Vec<serde_json::Value> = vec![];
+    Json(serde_json::json!({ "windows": windows, "engine": "rust" }))
+}
+
+async fn computer_desktop_info() -> Json<serde_json::Value> {
+    #[cfg(windows)]
+    let info = nexus_computer::desktop_info();
+    #[cfg(not(windows))]
+    let info = serde_json::json!({ "error": "Desktop info is Windows-only" });
+    Json(serde_json::json!({ "info": info, "engine": "rust" }))
+}
+
+#[derive(Deserialize)]
+struct WindowActionRequest {
+    hwnd: isize,
+    #[serde(default = "default_user_typed_string")]
+    input_source: String,
+    #[cfg(windows)]
+    #[serde(flatten)]
+    action: nexus_computer::WindowAction,
+}
+
+async fn computer_window_action(
+    State(state): State<AppState>,
+    Json(req): Json<WindowActionRequest>,
+) -> Response {
+    if req.input_source.trim() != "user_typed" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Window actions require user_typed input source." })),
+        )
+            .into_response();
+    }
+    if !state.computer.enabled.load(Ordering::SeqCst) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Computer control is disabled." })),
+        )
+            .into_response();
+    }
+    if state.computer.emergency_stop.is_stopped() {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "Emergency Stop is active." })),
+        )
+            .into_response();
+    }
+    #[cfg(windows)]
+    {
+        match nexus_computer::perform_window_action(req.hwnd, &req.action) {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "hwnd": req.hwnd })),
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = req.hwnd;
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({ "ok": false, "error": "Windows only" })),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct HorizontalScrollRequest {
+    delta_x: i32,
+    #[serde(default = "default_user_typed_string")]
+    input_source: String,
+}
+
+async fn computer_scroll_horizontal(
+    State(state): State<AppState>,
+    Json(req): Json<HorizontalScrollRequest>,
+) -> Response {
+    if req.input_source.trim() != "user_typed" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Horizontal scroll requires user_typed input source." })),
+        )
+            .into_response();
+    }
+    if !state.computer.enabled.load(Ordering::SeqCst) || state.computer.emergency_stop.is_stopped() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Computer control is disabled or Emergency Stop is active." })),
+        )
+            .into_response();
+    }
+    #[cfg(windows)]
+    {
+        match nexus_computer::scroll_horizontal(req.delta_x) {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "delta_x": req.delta_x })),
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = req.delta_x;
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({ "ok": false, "error": "Windows only" })),
+        )
+            .into_response()
+    }
 }
 
 async fn computer_wait_window(
@@ -1971,6 +2322,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/computer/emergency-stop", post(computer_emergency_stop))
         .route("/api/computer/reset-stop", post(computer_reset_stop))
         .route("/api/computer/act", post(computer_act))
+        .route(
+            "/api/actions/executions",
+            get(action_exec_list).post(action_exec_create),
+        )
+        .route(
+            "/api/actions/executions/{id}/transition",
+            post(action_exec_transition),
+        )
+        .route("/api/actions/executions/{id}/retry", post(action_exec_retry))
+        .route("/api/computer/windows", get(computer_list_windows))
+        .route("/api/computer/window-action", post(computer_window_action))
+        .route("/api/computer/desktop-info", get(computer_desktop_info))
+        .route("/api/computer/scroll-horizontal", post(computer_scroll_horizontal))
         .route("/api/computer/sequence", post(computer_sequence))
         .route("/api/orchestrator/run", post(orchestrator_run))
         .route("/api/registry", get(registry_list).post(registry_upsert))

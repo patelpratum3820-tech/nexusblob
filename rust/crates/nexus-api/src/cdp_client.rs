@@ -55,6 +55,76 @@ pub fn validate_https_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Strictly validate a CDP `webSocketDebuggerUrl` so NexusBlob never connects
+/// to an unexpected host, mismatched port, or path-traversal endpoint.
+pub fn validate_cdp_ws_url(raw: &str, expected_port: u16) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid CDP WebSocket URL.".into());
+    }
+    if trimmed.contains('@') || trimmed.contains("..") {
+        return Err("CDP WebSocket URL contains disallowed characters.".into());
+    }
+    let prefix_ip = format!("ws://127.0.0.1:{expected_port}/devtools/");
+    let prefix_lh = format!("ws://localhost:{expected_port}/devtools/");
+    if !trimmed.starts_with(&prefix_ip) && !trimmed.starts_with(&prefix_lh) {
+        return Err(format!(
+            "CDP WebSocket URL must bind strictly to loopback port {expected_port} under /devtools/."
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Verify an HTTP/WebSocket Origin header belongs strictly to loopback (or is absent for native clients).
+pub fn is_cdp_origin_allowed(origin: Option<&str>) -> bool {
+    match origin.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(o) => {
+            o.starts_with("http://127.0.0.1:")
+                || o.starts_with("http://localhost:")
+                || o == "http://127.0.0.1"
+                || o == "http://localhost"
+        }
+    }
+}
+
+/// Redact sensitive OAuth/session/API-key query parameters from tab URLs before
+/// exposing them to AI prompts or logs.
+pub fn sanitize_tab_url(raw: &str) -> String {
+    let Some(q_idx) = raw.find('?') else {
+        return raw.to_string();
+    };
+    let (base, rest) = raw.split_at(q_idx);
+    let query = &rest[1..];
+    const SECRET_KEYS: &[&str] = &[
+        "access_token",
+        "id_token",
+        "refresh_token",
+        "token",
+        "api_key",
+        "apikey",
+        "key",
+        "secret",
+        "password",
+        "session",
+        "code",
+        "cookie",
+    ];
+    let parts: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            if let Some((k, _v)) = pair.split_once('=') {
+                let kl = k.to_ascii_lowercase();
+                if SECRET_KEYS.iter().any(|s| kl == *s) {
+                    return format!("{k}=[REDACTED]");
+                }
+            }
+            pair.to_string()
+        })
+        .collect();
+    format!("{base}?{}", parts.join("&"))
+}
+
 async fn cdp_request(port: u16, method: Method, path: &str) -> Result<(u16, Vec<u8>), String> {
     let p = validate_cdp_port(port)?;
     let addr = format!("127.0.0.1:{p}");
@@ -98,6 +168,24 @@ pub async fn get_status(port: u16) -> CdpStatus {
     match cdp_request(port, Method::GET, "/json/version").await {
         Ok((200, bytes)) => {
             let val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let raw_ws = val.get("webSocketDebuggerUrl").and_then(Value::as_str);
+            let verified_ws = match raw_ws {
+                Some(ws) => match validate_cdp_ws_url(ws, port) {
+                    Ok(valid) => Some(valid),
+                    Err(err) => {
+                        return CdpStatus {
+                            connected: false,
+                            port,
+                            browser: None,
+                            protocol_version: None,
+                            websocket_debugger_url: None,
+                            engine: "rust".into(),
+                            error: Some(format!("Rejected untrusted CDP endpoint: {err}")),
+                        };
+                    }
+                },
+                None => None,
+            };
             CdpStatus {
                 connected: true,
                 port,
@@ -106,10 +194,7 @@ pub async fn get_status(port: u16) -> CdpStatus {
                     .get("Protocol-Version")
                     .and_then(Value::as_str)
                     .map(ToString::to_string),
-                websocket_debugger_url: val
-                    .get("webSocketDebuggerUrl")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
+                websocket_debugger_url: verified_ws,
                 engine: "rust".into(),
                 error: None,
             }
@@ -155,7 +240,7 @@ pub async fn list_tabs(port: u16) -> Result<Vec<CdpTabInfo>, String> {
         tabs.push(CdpTabInfo {
             id: item.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
             title: item.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
-            url: item.get("url").and_then(Value::as_str).unwrap_or_default().to_string(),
+            url: sanitize_tab_url(item.get("url").and_then(Value::as_str).unwrap_or_default()),
             target_type,
         });
     }
@@ -220,5 +305,30 @@ mod tests {
         assert!(!status.connected);
         assert_eq!(status.engine, "rust");
         assert!(status.error.is_some());
+    }
+
+    #[test]
+    fn ws_url_validator_blocks_external_hosts_and_mismatch_ports() {
+        assert!(validate_cdp_ws_url("ws://127.0.0.1:9222/devtools/browser/abc", 9222).is_ok());
+        assert!(validate_cdp_ws_url("ws://localhost:9222/devtools/browser/abc", 9222).is_ok());
+        assert!(validate_cdp_ws_url("ws://evil.com:9222/devtools/browser/abc", 9222).is_err());
+        assert!(validate_cdp_ws_url("ws://127.0.0.1:9333/devtools/browser/abc", 9222).is_err());
+        assert!(validate_cdp_ws_url("ws://127.0.0.1:9222/devtools/../admin", 9222).is_err());
+        assert!(validate_cdp_ws_url("ws://user@127.0.0.1:9222/devtools/browser/abc", 9222).is_err());
+    }
+
+    #[test]
+    fn origin_guard_and_tab_url_redaction_protect_secrets() {
+        assert!(is_cdp_origin_allowed(None));
+        assert!(is_cdp_origin_allowed(Some("http://127.0.0.1:8765")));
+        assert!(!is_cdp_origin_allowed(Some("https://attacker.example")));
+
+        let cleaned = sanitize_tab_url(
+            "https://example.com/cb?code=secret123&access_token=abc&page=2",
+        );
+        assert!(cleaned.contains("code=[REDACTED]"));
+        assert!(cleaned.contains("access_token=[REDACTED]"));
+        assert!(cleaned.contains("page=2"));
+        assert!(!cleaned.contains("secret123"));
     }
 }

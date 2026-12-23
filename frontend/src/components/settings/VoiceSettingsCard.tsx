@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Gauge, Mic, Play, ShieldCheck, Square, Volume2 } from 'lucide-react';
 import { api } from '../../services/api';
+import { readVoiceSilenceSec, saveVoiceSilenceSec } from '../../hooks/usePushToTalk';
 import { VoiceStatus } from '../../types';
 
 export const VoiceSettingsCard: React.FC = () => {
+  const [silenceSec, setSilenceSec] = useState<number>(() => readVoiceSilenceSec());
   const [voice, setVoice] = useState<VoiceStatus | null>({
     mode: 'push_to_talk_only',
     passive_listening: false,
@@ -286,6 +288,26 @@ export const VoiceSettingsCard: React.FC = () => {
                 onTouchEnd={() => void updateSetting({ tts_rate: voice.settings.tts_rate })}
                 className="w-full accent-spatial-teal cursor-pointer mt-1.5"
               />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-xs text-spatial-muted mb-1">
+                <span>Silence Auto-Stop Timer</span>
+                <span className="font-mono font-semibold text-spatial-ink">{silenceSec} sec</span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={5}
+                step={1}
+                value={silenceSec}
+                onChange={(e) => setSilenceSec(saveVoiceSilenceSec(Number(e.target.value)))}
+                className="w-full accent-spatial-teal cursor-pointer mt-1.5"
+              />
+              <div className="flex justify-between text-[10px] text-spatial-muted mt-0.5">
+                <span>1s (fast)</span>
+                <span>5s (relaxed)</span>
+              </div>
             </div>
           </div>
 

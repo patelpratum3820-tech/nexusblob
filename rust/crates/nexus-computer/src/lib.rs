@@ -24,6 +24,8 @@ pub mod platform;
 pub mod session;
 #[cfg(windows)]
 pub mod win32_input;
+#[cfg(windows)]
+pub mod win32_window;
 
 pub use browser::{
     detect_human_verification_gate, validate_browser_url, BrowserAdapter, BrowserProfileConfig,
@@ -55,7 +57,12 @@ pub use session::{
 #[cfg(windows)]
 pub use win32_input::{
     capture_foreground_window, is_desktop_unlocked, poll_escape_pressed, primary_screen_size,
-    Win32InputBackend,
+    scroll_horizontal, Win32InputBackend,
+};
+#[cfg(windows)]
+pub use win32_window::{
+    cursor_position, desktop_info, dpi_scale_percent, list_open_windows, perform_window_action,
+    virtual_desktop_bounds, DesktopInfo, VirtualDesktopBounds, WindowAction, WindowInfo,
 };
 
 use nexus_permissions::{PermissionDecision, PermissionEngine, PermissionLevel};

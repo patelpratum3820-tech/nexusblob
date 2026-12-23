@@ -15,6 +15,34 @@ use crate::ollama_client::{self, OllamaChatMessage, OllamaChatRequest, OllamaMod
 use serde::{Deserialize, Serialize};
 
 const MIN_ACTION_PARAMS_B: f64 = 3.0;
+const RAM_SAFETY_RESERVE_GB: f64 = nexus_core::HARD_MIN_AVAILABLE_RAM_GB;
+
+pub fn is_vision_only_model(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("moondream") || n.contains("llava") || n.contains("vision")
+}
+
+/// Estimate runtime RAM needed for a local model (including KV/context overhead).
+pub fn estimate_model_ram_gb(model: &OllamaModelInfo, params_b: Option<f64>) -> f64 {
+    if model.size_bytes > 0 {
+        let disk_gb = (model.size_bytes as f64) / 1_000_000_000.0;
+        return (disk_gb * 1.25).max(0.4);
+    }
+    match params_b {
+        Some(p) => (p * 0.75 + 0.5).max(0.4),
+        None => 2.5,
+    }
+}
+
+fn fits_in_ram(model: &OllamaModelInfo, params_b: Option<f64>, available_ram_gb: Option<f64>) -> bool {
+    match available_ram_gb {
+        Some(avail) => {
+            let budget = (avail - RAM_SAFETY_RESERVE_GB).max(0.0);
+            estimate_model_ram_gb(model, params_b) <= budget
+        }
+        None => true,
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EnhancePromptRequest {
@@ -128,6 +156,17 @@ pub fn select_two_ai_models(
     prompt: &str,
     preferred_executor: Option<&str>,
 ) -> TwoAiModelSelection {
+    select_two_ai_models_hw(installed, prompt, preferred_executor, None)
+}
+
+/// Hardware-aware 2-AI model selector: respects available RAM reserve, never picks
+/// vision-only models for text/action planning, and explains limitations clearly.
+pub fn select_two_ai_models_hw(
+    installed: &[OllamaModelInfo],
+    prompt: &str,
+    preferred_executor: Option<&str>,
+    available_ram_gb: Option<f64>,
+) -> TwoAiModelSelection {
     let action = is_action_prompt(prompt);
     let preferred = preferred_executor
         .map(str::trim)
@@ -159,18 +198,25 @@ pub fn select_two_ai_models(
 
     let enhancer = ranked
         .iter()
-        .find(|(m, _)| {
-            let n = m.name.to_ascii_lowercase();
-            !n.contains("moondream") && !n.contains("llava") && !n.contains("vision")
-        })
-        .or_else(|| ranked.first())
+        .find(|(m, _)| !is_vision_only_model(&m.name))
         .map(|(m, _)| m.name.clone());
+
+    let text_models: Vec<(&OllamaModelInfo, Option<f64>)> = ranked
+        .iter()
+        .copied()
+        .filter(|(m, _)| !is_vision_only_model(&m.name))
+        .collect();
+    let candidates = if text_models.is_empty() {
+        &ranked
+    } else {
+        &text_models
+    };
 
     if !action {
         let chosen = preferred
-            .and_then(|p| ranked.iter().find(|(m, _)| m.name == p))
+            .and_then(|p| candidates.iter().find(|(m, _)| m.name == p))
             .copied()
-            .unwrap_or_else(|| ranked[0]);
+            .unwrap_or_else(|| candidates[0]);
         let meets = chosen.1.map(|b| b >= MIN_ACTION_PARAMS_B).unwrap_or(false);
         return TwoAiModelSelection {
             is_action_prompt: false,
@@ -183,10 +229,12 @@ pub fn select_two_ai_models(
         };
     }
 
-    // Action prompt: keep user's preferred model if it is installed AND >= 3B.
+    // Action prompt: keep user's preferred non-vision model if it is installed, >= 3B, and fits RAM.
     if let Some(p) = preferred {
-        if let Some((m, params)) = ranked.iter().find(|(m, _)| m.name == p).copied() {
-            if params.map(|b| b >= MIN_ACTION_PARAMS_B).unwrap_or(false) {
+        if let Some((m, params)) = candidates.iter().find(|(m, _)| m.name == p).copied() {
+            if params.map(|b| b >= MIN_ACTION_PARAMS_B).unwrap_or(false)
+                && fits_in_ram(m, params, available_ram_gb)
+            {
                 return TwoAiModelSelection {
                     is_action_prompt: true,
                     enhancer_model: enhancer,
@@ -194,16 +242,19 @@ pub fn select_two_ai_models(
                     executor_param_billions: params,
                     meets_3b_minimum: true,
                     auto_switched: false,
-                    reason: format!("Preferred model '{}' already meets the 3B+ action tier.", m.name),
+                    reason: format!("Preferred model '{}' already meets the 3B+ action tier and fits free RAM.", m.name),
                 };
             }
         }
     }
 
-    // Otherwise auto-select the smallest installed model >= 3B (lightest on RAM).
-    if let Some((m, params)) = ranked
+    // Otherwise auto-select the smallest installed non-vision >= 3B model that fits RAM.
+    if let Some((m, params)) = candidates
         .iter()
-        .find(|(_, p)| p.map(|b| b >= MIN_ACTION_PARAMS_B).unwrap_or(false))
+        .find(|(m, p)| {
+            p.map(|b| b >= MIN_ACTION_PARAMS_B).unwrap_or(false)
+                && fits_in_ram(m, *p, available_ram_gb)
+        })
         .copied()
     {
         let switched = preferred.map(|p| p != m.name).unwrap_or(true);
@@ -215,26 +266,53 @@ pub fn select_two_ai_models(
             meets_3b_minimum: true,
             auto_switched: switched,
             reason: format!(
-                "Auto-switched to '{}' ({:.1}B) for reliable action execution.",
+                "Auto-switched to '{}' ({:.1}B) — fits safely within available RAM.",
                 m.name,
                 params.unwrap_or(MIN_ACTION_PARAMS_B)
             ),
         };
     }
 
-    // Fallback: pick largest installed model and truthfully note < 3B.
-    let largest = ranked.last().copied().unwrap();
-    let switched = preferred.map(|p| p != largest.0.name).unwrap_or(true);
+    // RAM-safe fallback: pick the largest non-vision model that actually fits RAM.
+    if let Some((m, params)) = candidates
+        .iter()
+        .rev()
+        .find(|(m, p)| fits_in_ram(m, *p, available_ram_gb))
+        .copied()
+    {
+        let switched = preferred.map(|p| p != m.name).unwrap_or(true);
+        let ram_note = match available_ram_gb {
+            Some(avail) => format!(
+                " (free RAM {avail:.2} GB, reserve {RAM_SAFETY_RESERVE_GB:.1} GB)"
+            ),
+            None => String::new(),
+        };
+        return TwoAiModelSelection {
+            is_action_prompt: true,
+            enhancer_model: enhancer,
+            executor_model: Some(m.name.clone()),
+            executor_param_billions: params,
+            meets_3b_minimum: false,
+            auto_switched: switched,
+            reason: format!(
+                "No 3B+ model fits safely right now{ram_note}; using '{}' as RAM-safe fallback.",
+                m.name
+            ),
+        };
+    }
+
+    // Last resort when free RAM is below every installed model's estimate.
+    let smallest = candidates.first().copied().unwrap();
     TwoAiModelSelection {
         is_action_prompt: true,
         enhancer_model: enhancer,
-        executor_model: Some(largest.0.name.clone()),
-        executor_param_billions: largest.1,
+        executor_model: Some(smallest.0.name.clone()),
+        executor_param_billions: smallest.1,
         meets_3b_minimum: false,
-        auto_switched: switched,
+        auto_switched: preferred.map(|p| p != smallest.0.name).unwrap_or(true),
         reason: format!(
-            "No 3B+ model installed; selected largest available '{}' as fallback.",
-            largest.0.name
+            "Free RAM is too low for all installed models; selecting smallest '{}' with caution.",
+            smallest.0.name
         ),
     }
 }
@@ -330,7 +408,16 @@ pub async fn enhance_prompt(req: &EnhancePromptRequest) -> EnhancedPromptRespons
         .await
         .unwrap_or_default();
 
-    let selection = select_two_ai_models(&installed, &original, req.preferred_model.as_deref());
+    #[cfg(windows)]
+    let avail_ram = nexus_resource::sample_host_memory().ram_available_gb;
+    #[cfg(not(windows))]
+    let avail_ram = None;
+    let selection = select_two_ai_models_hw(
+        &installed,
+        &original,
+        req.preferred_model.as_deref(),
+        avail_ram,
+    );
     let (steps, deterministic_brief) = build_deterministic_steps(&original);
 
     let mut used_small_model = false;
@@ -462,5 +549,37 @@ mod tests {
         assert!(brief.to_ascii_lowercase().contains("star boy"));
         assert!(brief.to_ascii_lowercase().contains("search bar"));
         assert!(brief.to_ascii_lowercase().contains("play"));
+    }
+
+    #[test]
+    fn hardware_aware_selection_respects_ram_reserve_and_skips_vision_only() {
+        let installed = vec![
+            mk_model("moondream:latest", "1.8B", 1_700_000_000),
+            mk_model("qwen2.5:0.5b", "0.5B", 400_000_000),
+            mk_model("qwen2.5:3b", "3.1B", 1_900_000_000),
+            mk_model("qwen2.5:7b", "7.6B", 4_700_000_000),
+        ];
+
+        // Plenty of free RAM (8.0 GB -> 6.0 GB budget): picks 3b, never moondream.
+        let ample = select_two_ai_models_hw(
+            &installed,
+            "open spotify and play starboy",
+            Some("moondream:latest"),
+            Some(8.0),
+        );
+        assert_eq!(ample.executor_model.as_deref(), Some("qwen2.5:3b"));
+        assert!(ample.meets_3b_minimum);
+        assert!(ample.auto_switched);
+
+        // Tight free RAM (3.2 GB -> 1.2 GB budget above 2.0 GB reserve): refuses 3b (2.38 GB est), picks 0.5b!
+        let tight = select_two_ai_models_hw(
+            &installed,
+            "open spotify and play starboy",
+            Some("qwen2.5:3b"),
+            Some(3.2),
+        );
+        assert_eq!(tight.executor_model.as_deref(), Some("qwen2.5:0.5b"));
+        assert!(!tight.meets_3b_minimum);
+        assert!(tight.reason.contains("RAM"));
     }
 }

@@ -247,6 +247,27 @@ export const App: React.FC = () => {
     await executeModelSwitch(model, Boolean(confirmedRestrictedModels[model.name]));
   };
 
+  // Sync saved mouse & keyboard control preference on startup so users don't have
+  // to visit Actions & Routines every restart just to arm Win32 input.
+  useEffect(() => {
+    let saved = false;
+    try {
+      saved = localStorage.getItem('nexus_computer_control_enabled') === '1';
+    } catch {
+      saved = false;
+    }
+    if (!saved) return;
+    void api.computer
+      .status()
+      .then((s) => {
+        if (!s.enabled && !s.emergency_stopped) {
+          return api.computer.setEnabled(true);
+        }
+        return s;
+      })
+      .catch(() => {});
+  }, []);
+
   const handleConfirmRestricted = async () => {
     if (!pendingConfirmModel) return;
     const model = pendingConfirmModel;

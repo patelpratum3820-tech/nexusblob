@@ -12,7 +12,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { api } from '../../services/api';
-import { usePushToTalk } from '../../hooks/usePushToTalk';
+import { readVoiceSilenceSec, usePushToTalk } from '../../hooks/usePushToTalk';
 import { VoiceStatus } from '../../types';
 import { LiquidAcousticRibbon } from './LiquidAcousticRibbon';
 
@@ -31,10 +31,41 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [isAskingAi, setIsAskingAi] = useState(false);
-  const [autoSpeakAfterTalk, setAutoSpeakAfterTalk] = useState(false);
+  const [autoSpeakAfterTalk, setAutoSpeakAfterTalk] = useState(true);
+  const [silenceSec, setSilenceSec] = useState<number>(() => readVoiceSilenceSec());
   const [aiReply, setAiReply] = useState<{ text: string; model?: string } | null>(null);
   const [voiceTurns, setVoiceTurns] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
   const transcriptRef = useRef<HTMLTextAreaElement | null>(null);
+  const voiceConvIdRef = useRef<string | null>(null);
+
+  const persistVoiceTurn = async (userText: string, assistantText: string, modelName: string, provider: string) => {
+    try {
+      let convId = voiceConvIdRef.current;
+      if (!convId) {
+        const created = await api.conversations.create('Voice Studio', undefined, modelName);
+        convId = created?.id || null;
+        voiceConvIdRef.current = convId;
+      }
+      if (!convId) return;
+      await api.conversations.appendMessage(convId, {
+        role: 'user',
+        content: userText,
+      });
+      await api.conversations.appendMessage(convId, {
+        role: 'assistant',
+        content: assistantText,
+        model_name: modelName,
+        provider,
+        status: 'completed',
+      });
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    const syncSilence = () => setSilenceSec(readVoiceSilenceSec());
+    window.addEventListener('focus', syncSilence);
+    return () => window.removeEventListener('focus', syncSilence);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -87,7 +118,9 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
           if (orch.layer === 'desktop_input' && orch.computer_command) {
             await api.computer.act(orch.computer_command);
           }
-          setAiReply({ text: actionReply, model: orch.layer === 'desktop_input' ? 'Win32 Input' : 'Orchestrator' });
+          const modelTag = orch.layer === 'desktop_input' ? 'Win32 Input' : 'Orchestrator';
+          setAiReply({ text: actionReply, model: modelTag });
+          await persistVoiceTurn(question, actionReply, modelTag, 'orchestrator');
           setStatusNote(orch.ok ? 'Done — speaking...' : 'Notice — speaking...');
           await speakText(actionReply);
           setStatusNote('Done.');
@@ -108,6 +141,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       const modelTag = typeof res?.model === 'string' ? res.model : undefined;
       setAiReply({ text: replyText, model: modelTag });
       setVoiceTurns([...nextHistory, { role: 'assistant', content: replyText }]);
+      await persistVoiceTurn(question, replyText, modelTag || 'local', 'ollama');
       setStatusNote('Answer ready — speaking aloud...');
       await speakText(replyText);
       setStatusNote('Done.');
@@ -120,14 +154,16 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   };
 
   const ptt = usePushToTalk({
+    silenceTimeoutMs: silenceSec * 1000,
     onTranscript: (text) => {
       setStatusError(null);
-      const combined = transcript.trim() ? `${transcript.trim()} ${text}` : text;
-      setTranscript(combined);
+      // Replace the previous transcript automatically so the user never has to click Clear.
+      const clean = text.trim();
+      setTranscript(clean);
       setStatusNote('Transcribed audio to text.');
       setTimeout(() => transcriptRef.current?.focus(), 30);
-      if (autoSpeakAfterTalk) {
-        void handleAskAiAndSpeak(combined);
+      if (autoSpeakAfterTalk && clean) {
+        void handleAskAiAndSpeak(clean);
       }
     },
     onError: (err) => {
@@ -205,7 +241,13 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
             <div className="flex items-center gap-2.5 flex-wrap justify-center">
               <button
                 type="button"
-                onClick={ptt.toggleRecording}
+                onClick={() => {
+                  if (!ptt.isRecording) {
+                    setTranscript('');
+                    setStatusError(null);
+                  }
+                  ptt.toggleRecording();
+                }}
                 disabled={ptt.isTranscribing || isAskingAi}
                 className={`px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 transition-opacity disabled:opacity-50 ${
                   ptt.isRecording
@@ -216,6 +258,22 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 {ptt.isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 <span>{ptt.isRecording ? 'Stop & Transcribe' : 'Push to Talk'}</span>
               </button>
+
+              {ptt.isRecording && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    ptt.cancelRecording();
+                    setStatusError(null);
+                    setStatusNote('Recording cancelled.');
+                  }}
+                  className="px-4 py-2.5 rounded-full vision-pill text-spatial-red text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 transition-opacity"
+                  title="Discard this recording without running any command"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  <span>Cancel</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -277,8 +335,8 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               }`}
             >
               {autoSpeakAfterTalk
-                ? 'Auto Ask AI & Speak: ON (hands-free after Push to Talk)'
-                : 'Auto Ask AI & Speak: OFF'}
+                ? `Auto Ask AI & Speak: ON (auto-stops after ${silenceSec}s silence)`
+                : `Auto Ask AI & Speak: OFF (auto-stops after ${silenceSec}s silence)`}
             </button>
           </div>
 

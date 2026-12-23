@@ -1353,8 +1353,9 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         promptText: lastUser.content,
         priorHistory: prior,
         userMsg: lastUser,
+        // Phase 3.1 invariant: Regenerate Response NEVER repeats completed computer actions.
         assistantMsgId,
-        isDirectUserTyped: true,
+        isDirectUserTyped: false,
         targetBranchId: prep.active_branch_id,
       });
     } catch (_) {

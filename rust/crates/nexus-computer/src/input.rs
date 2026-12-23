@@ -407,4 +407,101 @@ mod tests {
             Err(InputRejected::OutOfBounds { x: 1200, y: 200 })
         );
     }
+
+    #[test]
+    fn emergency_stop_blocks_every_supported_input_operation() {
+        let engine = ControlledInputEngine::new(1920, 1080);
+        let backend = CountingBackend(AtomicUsize::new(0));
+        let stop = EmergencyStop::new();
+        let gate = UnfamiliarAppSessionGate::new();
+        let live = WindowSnapshot::new(10, 20, "Notepad", "notepad.exe");
+        let bound = BoundTargetWindow {
+            expected_hwnd: 10,
+            expected_pid: 20,
+            expected_exe: "notepad.exe".into(),
+            is_builtin_allowlisted: true,
+        };
+
+        stop.trigger();
+
+        let all_ops = vec![
+            InputCommand::MouseMove { x: 100, y: 100 },
+            InputCommand::MouseClick {
+                x: 100,
+                y: 100,
+                button: MouseButton::Left,
+            },
+            InputCommand::MouseDrag {
+                from_x: 100,
+                from_y: 100,
+                to_x: 200,
+                to_y: 200,
+            },
+            InputCommand::MouseDown {
+                x: 100,
+                y: 100,
+                button: MouseButton::Left,
+            },
+            InputCommand::MouseUp {
+                button: MouseButton::Left,
+            },
+            InputCommand::MouseScroll { delta_y: -120 },
+            InputCommand::TypeText {
+                text: "hello".into(),
+            },
+            InputCommand::Hotkey {
+                keys: vec!["Ctrl".into(), "C".into()],
+            },
+            InputCommand::KeyDown {
+                key: "Shift".into(),
+            },
+            InputCommand::KeyUp {
+                key: "Shift".into(),
+            },
+        ];
+
+        for op in &all_ops {
+            assert_eq!(
+                engine.validate_and_dispatch(&backend, op, &bound, &live, &stop, &gate, true, false, ""),
+                Err(InputRejected::EmergencyStopped),
+                "Expected EmergencyStopped for {op:?}"
+            );
+        }
+        assert_eq!(backend.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn held_input_tracker_releases_all_buttons_and_keys_on_emergency_stop() {
+        let stop = EmergencyStop::new();
+        let tracker = HeldInputTracker::new();
+        let backend = CountingBackend(AtomicUsize::new(0));
+
+        tracker.record_dispatch(&InputCommand::MouseDown {
+            x: 10,
+            y: 10,
+            button: MouseButton::Left,
+        });
+        tracker.record_dispatch(&InputCommand::MouseDown {
+            x: 10,
+            y: 10,
+            button: MouseButton::Right,
+        });
+        tracker.record_dispatch(&InputCommand::MouseDown {
+            x: 10,
+            y: 10,
+            button: MouseButton::Middle,
+        });
+        tracker.record_dispatch(&InputCommand::KeyDown { key: "Ctrl".into() });
+        tracker.record_dispatch(&InputCommand::KeyDown {
+            key: "Shift".into(),
+        });
+        tracker.record_dispatch(&InputCommand::KeyDown { key: "Alt".into() });
+        assert_eq!(tracker.held_count(), 6);
+
+        stop.trigger();
+        let released = tracker.release_all(&backend);
+        assert_eq!(released, 6);
+        assert_eq!(tracker.held_count(), 0);
+        assert_eq!(backend.0.load(Ordering::SeqCst), 6);
+    }
 }
