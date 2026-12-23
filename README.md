@@ -144,18 +144,20 @@ See [`docs/MODEL_BENCHMARKS.md`](docs/MODEL_BENCHMARKS.md) and [`benchmarks/`](b
 ## Project Structure
 
 ```text
-nexus/
+nexusblob/
 ├── assets/                          # Branding & architecture visuals (banner, logo, showcase, diagram)
 ├── NEXUS.exe / NEXUS.vbs            # Windows silent launcher with custom icon
-├── backend/                         # Python 3.11+ FastAPI service (127.0.0.1:8765)
+├── rust/                            # Primary Rust backend workspace (Axum :8765, 12 crates, 76 tests)
+│   └── crates/nexus-api/            # HTTP/SSE API, Win32 input, Recovery Journal, Safety Gateway, 2-AI Enhancer
+├── backend/                         # Python 3.11+ FastAPI sidecar (:8766, migrating to Rust)
 │   ├── app/
-│   │   ├── api/                     # actions, ai_provider, conversations, memory, notes, projects, research, resources, workspace
+│   │   ├── api/                     # Unmigrated AI/cloud/browser/file/research endpoints
 │   │   ├── core/                    # Security middlewares (X-NEXUS-Token, Host guard) & config
-│   │   ├── db/migrations/           # Sequential PRAGMA user_version migrations (0001..0010)
-│   │   └── services/                # Level 2 Action Layer, AI Providers (Ollama / llama-server / Mock), ResourceManager, Voice, Scrubber
-│   └── tests/                       # 177 automated unit & integration tests (isolated temp DBs)
-├── desktop/                         # Electron main process, ProcessManager & typed preload IPC bridge
-├── frontend/                        # React 19 + Vite + TypeScript Obsidian UI + Dynamic Island
+│   │   ├── db/migrations/           # Sequential PRAGMA user_version migrations (0001..0017)
+│   │   └── services/                # CDP browser agent, OCR helper, Whisper STT, AI providers
+│   └── tests/                       # Automated unit & integration tests (isolated temp DBs)
+├── desktop/                         # Electron main shell, ProcessManager, preload IPC & click-through overlay.html
+├── frontend/                        # React 19 + Vite + TypeScript Spatial Glass UI + MINI BLOB
 ├── docs/                            # System architecture, security design, API & hardware specs
 └── benchmarks/                      # Empirical hardware benchmarking methodology & reports
 ```
@@ -167,9 +169,10 @@ nexus/
 ### Prerequisites
 - Python 3.11 or newer
 - Node.js 18+ and npm
-- [Ollama](https://ollama.ai) running locally (or a local GGUF bundle for embedded `llama-server`):
+- [Ollama](https://ollama.ai) running locally (or a local GGUF bundle imported via `.gguf` Finder):
   ```bash
-  ollama pull gemma3:1b
+  ollama pull qwen2.5:3b   # recommended minimum for automatic action switching
+  ollama pull gemma3:1b    # lightweight option for fast general chat
   ```
 
 ### 1. Backend Setup
