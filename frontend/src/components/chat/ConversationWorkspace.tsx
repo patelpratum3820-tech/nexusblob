@@ -676,7 +676,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
     // Unified NexusBlob Orchestrator (Layers 1–3 + Safety Gateway, strictly user-typed only)
     if (isDirectUserTyped) {
-      let twoAiHeader = '';
+      // Keep the 2-AI enhanced plan internal for the AI only (never dump raw steps to the user).
       if (/\b(open|play|search|watch|listen|launch|go to|click|scroll|type|navigate)\b/i.test(promptText)) {
         try {
           const enhanced = await api.rustAi.enhancePrompt(promptText, selectedModel);
@@ -684,16 +684,10 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
           if (sel.auto_switched && sel.executor_model) {
             onUpdateModelSync(sel.executor_model);
             onActiveRoutedModelChange?.(sel.executor_model);
+            // Also switch the active backend model so Auto mode moves off <3B models like Moondream.
+            void api.ai.switchModel(sel.executor_model).catch(() => {});
           }
-          const enhancerLabel = enhanced.used_small_model && sel.enhancer_model
-            ? sel.enhancer_model
-            : 'deterministic brief';
-          const execLabel = sel.executor_model || selectedModel;
-          const stepPreview = enhanced.steps.slice(0, 5).map((s, i) => `${i + 1}. ${s}`).join('\n');
-          twoAiHeader = `[2-AI Plan · Enhancer: ${enhancerLabel} → Executor: ${execLabel}]\n${stepPreview}\n\n`;
-        } catch (_) {
-          twoAiHeader = '';
-        }
+        } catch (_) {}
       }
 
       let orchRes: Awaited<ReturnType<typeof api.orchestrator.run>> | null = null;
@@ -744,8 +738,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         }
 
         if (orchRes.layer === 'browser_cdp' || orchRes.layer === 'gateway_blocked') {
-          const prefix = orchRes.layer === 'browser_cdp' ? twoAiHeader : '';
-          const replyText = `${prefix}${orchRes.reply || 'Done.'}`;
+          const replyText = orchRes.reply || 'Done.';
           const status: 'completed' | 'failed' = orchRes.ok ? 'completed' : 'failed';
           const modelLabel = orchRes.layer === 'browser_cdp' ? 'cdp-browser-agent' : 'safety-gateway';
           setMessages((prev) =>
@@ -778,7 +771,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
         if (orchRes.layer === 'fast_router' && orchRes.raw) {
           const routeRes = orchRes.raw;
-          const replyText = `${twoAiHeader}${routeRes.reply || orchRes.reply || 'Done.'}`;
+          const replyText = routeRes.reply || orchRes.reply || 'Done.';
           const webStep = routeRes.steps?.find((s) => s.action === 'open_url');
           setMessages((prev) =>
             prev.map((m) =>

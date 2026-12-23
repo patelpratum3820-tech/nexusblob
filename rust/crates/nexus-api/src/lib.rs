@@ -908,16 +908,19 @@ async fn orchestrator_run(
                 }
             });
 
+            let service_label = match task.service {
+                "spotify" => "Spotify",
+                "youtube" => "YouTube",
+                "amazon" => "Amazon",
+                "github" => "GitHub",
+                "wikipedia" => "Wikipedia",
+                "reddit" => "Reddit",
+                _ => "Google",
+            };
             let reply = if task.auto_click_result {
-                format!(
-                    "Opening {} homepage → clicking search bar → typing \"{}\" → pressing Enter → clicking first result with mouse & keyboard.",
-                    task.homepage_url, task.query
-                )
+                format!("Yes! Opening {service_label} and playing \"{}\".", task.query)
             } else {
-                format!(
-                    "Opening {} homepage → clicking search bar → typing \"{}\" → pressing Enter with mouse & keyboard.",
-                    task.homepage_url, task.query
-                )
+                format!("Yes! Opening {service_label} and searching for \"{}\".", task.query)
             };
             return (
                 StatusCode::OK,

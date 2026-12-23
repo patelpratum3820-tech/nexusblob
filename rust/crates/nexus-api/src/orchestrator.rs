@@ -346,6 +346,13 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
             if q_trim_low.starts_with("for ") {
                 q = q[4..].trim().to_string();
             }
+            // Strip stray trailing media nouns so "play Starboy song" searches "Starboy"
+            for suffix in [" song", " video", " vidio", " track", " music"] {
+                if q.to_ascii_lowercase().ends_with(suffix) && q.len() > suffix.len() {
+                    q = q[..q.len() - suffix.len()].trim().to_string();
+                    break;
+                }
+            }
             q = q.trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',').to_string();
             if !q.is_empty() {
                 return Some((site, q, wants_play));

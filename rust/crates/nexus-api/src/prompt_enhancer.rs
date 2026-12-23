@@ -157,7 +157,14 @@ pub fn select_two_ai_models(
         (None, None) => a.0.size_bytes.cmp(&b.0.size_bytes),
     });
 
-    let enhancer = ranked.first().map(|(m, _)| m.name.clone());
+    let enhancer = ranked
+        .iter()
+        .find(|(m, _)| {
+            let n = m.name.to_ascii_lowercase();
+            !n.contains("moondream") && !n.contains("llava") && !n.contains("vision")
+        })
+        .or_else(|| ranked.first())
+        .map(|(m, _)| m.name.clone());
 
     if !action {
         let chosen = preferred
