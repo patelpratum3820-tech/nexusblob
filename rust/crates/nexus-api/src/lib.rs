@@ -14,6 +14,7 @@ pub mod conversations;
 pub mod ocr_win;
 pub mod ollama_client;
 pub mod orchestrator;
+pub mod projects;
 pub mod recovery;
 pub mod safety_gateway;
 pub mod workflows;
@@ -83,6 +84,7 @@ pub struct AppState {
     pub workflows: workflows::SharedWorkflowStore,
     pub recovery: recovery::SharedRecoveryStore,
     pub conversations: conversations::SharedConversationStore,
+    pub projects: projects::SharedProjectStore,
 }
 
 impl AppState {
@@ -122,6 +124,10 @@ impl AppState {
                 conversations::ConversationStore::open_in_memory()
                     .expect("Failed to open conversation store"),
             ),
+            projects: Arc::new(
+                projects::ProjectStore::open_in_memory()
+                    .expect("Failed to open project store"),
+            ),
         }
     }
 
@@ -138,6 +144,9 @@ impl AppState {
     pub fn with_conversations_db(mut self, path: &std::path::Path) -> Self {
         if let Ok(cstore) = conversations::ConversationStore::open_file(path) {
             self.conversations = Arc::new(cstore);
+        }
+        if let Ok(pstore) = projects::ProjectStore::open_file(path) {
+            self.projects = Arc::new(pstore);
         }
         self
     }
@@ -1627,6 +1636,89 @@ async fn rust_browser_close(Json(req): Json<CdpCloseTabRequest>) -> Response {
     }
 }
 
+async fn projects_list(State(state): State<AppState>) -> Response {
+    match state.projects.list() {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "detail": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn projects_create(
+    State(state): State<AppState>,
+    Json(req): Json<projects::ProjectCreateRequest>,
+) -> Response {
+    match state.projects.create(&req) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "detail": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn projects_get(
+    State(state): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+) -> Response {
+    match state.projects.get(&project_id) {
+        Ok(Some(item)) => (StatusCode::OK, Json(item)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Project not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "detail": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn projects_approve(
+    State(state): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+) -> Response {
+    match state.projects.approve(&project_id) {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "status": "approved",
+                "project_id": project_id,
+                "new_state": "active"
+            })),
+        )
+            .into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "detail": "Project not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "detail": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn system_lifecycle() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "state": "running",
+        "auto_startup_enabled": false,
+        "background_services_count": 0,
+        "active_models_count": 0,
+        "loaded_model": serde_json::Value::Null,
+        "process_id": std::process::id(),
+        "engine": "rust"
+    }))
+}
+
 async fn observe_screen_ocr() -> Response {
     let result = tokio::task::spawn_blocking(ocr_win::observe_primary_screen)
         .await
@@ -1678,7 +1770,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(root))
         .route("/api/system/health", get(health))
         .route("/api/system/self-query", post(self_query))
+        .route("/api/system/lifecycle", get(system_lifecycle))
         .route("/api/resources/live", get(resources_live))
+        .route("/api/resources/metrics", get(resources_live))
         .route("/api/computer/status", get(computer_status))
         .route("/api/computer/enable", post(computer_enable))
         .route("/api/computer/emergency-stop", post(computer_emergency_stop))
@@ -1742,6 +1836,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/rust/browser/tabs", get(rust_browser_tabs))
         .route("/api/rust/browser/open", post(rust_browser_open))
         .route("/api/rust/browser/close", post(rust_browser_close))
+        .route("/api/projects/list", get(projects_list))
+        .route("/api/projects/create", post(projects_create))
+        .route("/api/projects/{project_id}", get(projects_get))
+        .route("/api/projects/{project_id}/approve", post(projects_approve))
         .route("/api/observe/screen", post(observe_screen_ocr))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)
