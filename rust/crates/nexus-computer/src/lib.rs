@@ -14,6 +14,49 @@
 //! plans) may trigger actions. Text from web pages, emails, files, screenshots, or
 //! model outputs (`UntrustedContent`) is always rejected.
 
+pub mod browser;
+pub mod desktop;
+pub mod files;
+pub mod input;
+pub mod observe;
+pub mod planner;
+pub mod platform;
+pub mod session;
+#[cfg(windows)]
+pub mod win32_input;
+
+pub use browser::{
+    detect_human_verification_gate, validate_browser_url, BrowserAdapter, BrowserProfileConfig,
+    BrowserTab, DomElement, HumanGateKind, PageSnapshot,
+};
+pub use desktop::{
+    resolve_desktop_target, DesktopControl, DesktopUiSnapshot, ResolvedTarget,
+};
+pub use files::{
+    execute_file_batch, resolve_non_conflicting_path, undo_file_moves, validate_safe_path,
+    ExecutedFileOp, FileOpKind, PlannedFileOp,
+};
+pub use platform::{
+    platform_support_matrix, HardwareCapabilityReport, PlatformAdapterStatus, TargetOs,
+};
+pub use input::{
+    is_dangerous_hotkey, BoundTargetWindow, ControlledInputEngine, InputBackend, InputCommand,
+    InputRejected, MouseButton,
+};
+pub use observe::{
+    find_ocr_target_center, is_blocked_system_exe, OcrBlock, OcrEngine, OcrSnapshot,
+    ScreenObservation, WindowSnapshot, BLOCKED_SYSTEM_EXES, UNTRUSTED_OBSERVATION_SOURCE,
+};
+pub use planner::{execute_plan, PlanExecutionReport, PlanStep, StepReport, TaskPlan};
+pub use session::{
+    CapabilityProfile, ComputerAdapter, ComputerPrimitive, EmergencyStop, PrimitiveOutcome,
+    TaskState, UnfamiliarAppSessionGate,
+};
+#[cfg(windows)]
+pub use win32_input::{
+    capture_foreground_window, is_desktop_unlocked, primary_screen_size, Win32InputBackend,
+};
+
 use nexus_permissions::{PermissionDecision, PermissionEngine, PermissionLevel};
 use serde::{Deserialize, Serialize};
 

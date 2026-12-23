@@ -27,6 +27,7 @@ import {
   Zap
 } from 'lucide-react';
 import { api } from '../../services/api';
+import { parseComputerCommand } from '../../utils/computerCommands';
 import { usePushToTalk } from '../../hooks/usePushToTalk';
 import { NexusLogo } from '../common/NexusLogo';
 import {
@@ -673,11 +674,176 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       }
     }
 
-    // Level 2 Action Layer BEFORE chat LLM (strictly only on direct UI-typed messages)
+    // Unified NexusBlob Orchestrator (Layers 1–3 + Safety Gateway, strictly user-typed only)
     if (isDirectUserTyped) {
+      let orchRes: Awaited<ReturnType<typeof api.orchestrator.run>> | null = null;
       try {
-        const routeRes = await api.actions.route(promptText, 'user_typed');
-        if (routeRes.handled) {
+        orchRes = await api.orchestrator.run(promptText, { inputSource: 'user_typed' });
+      } catch (_) {
+        orchRes = null;
+      }
+
+      if (orchRes?.handled) {
+        if (orchRes.layer === 'desktop_input' && orchRes.computer_command) {
+          let replyText = '';
+          let status: 'completed' | 'failed' = 'completed';
+          try {
+            const res = await api.computer.act(orchRes.computer_command);
+            const targetDesc = res.target_exe ? ` on ${res.target_exe}` : '';
+            replyText = `Done: ${orchRes.steps?.[0]?.target || 'Input executed'}${targetDesc}.`;
+          } catch (err: any) {
+            status = 'failed';
+            replyText = `[Notice: ${err?.message || 'Mouse & keyboard control is disabled. Open Actions & Routines and click Enable Control first.'}]`;
+          }
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, content: replyText, model: 'win32-sendinput', provider: 'computer', isMock: false, status }
+                : m
+            )
+          );
+          if (convId) {
+            try {
+              const saved = await api.conversations.appendMessage(convId, {
+                role: 'assistant',
+                content: replyText,
+                model_name: 'win32-sendinput',
+                provider: 'computer',
+                branch_id: targetBranchId,
+                status,
+              });
+              if (saved?.id) {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantMsgId ? { ...m, id: String(saved.id) } : m))
+                );
+              }
+              onConversationUpdated();
+            } catch (_) {}
+          }
+          return;
+        }
+
+        if (orchRes.layer === 'browser_cdp' || orchRes.layer === 'gateway_blocked') {
+          const replyText = orchRes.reply || 'Done.';
+          const status: 'completed' | 'failed' = orchRes.ok ? 'completed' : 'failed';
+          const modelLabel = orchRes.layer === 'browser_cdp' ? 'cdp-browser-agent' : 'safety-gateway';
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, content: replyText, model: modelLabel, provider: 'orchestrator', isMock: false, status }
+                : m
+            )
+          );
+          if (convId) {
+            try {
+              const saved = await api.conversations.appendMessage(convId, {
+                role: 'assistant',
+                content: replyText,
+                model_name: modelLabel,
+                provider: 'orchestrator',
+                branch_id: targetBranchId,
+                status,
+              });
+              if (saved?.id) {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantMsgId ? { ...m, id: String(saved.id) } : m))
+                );
+              }
+              onConversationUpdated();
+            } catch (_) {}
+          }
+          return;
+        }
+
+        if (orchRes.layer === 'fast_router' && orchRes.raw) {
+          const routeRes = orchRes.raw;
+          const replyText = routeRes.reply || orchRes.reply || 'Done.';
+          const webStep = routeRes.steps?.find((s) => s.action === 'open_url');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    content: replyText,
+                    model: 'level2-actions',
+                    provider: 'actions',
+                    isMock: false,
+                    status: 'completed',
+                    planCard:
+                      routeRes.mode === 'plan_pending' && routeRes.plan_id && routeRes.steps
+                        ? {
+                            planId: routeRes.plan_id,
+                            steps: routeRes.steps,
+                            status: 'pending',
+                            editableQuery: webStep?.editable_query || webStep?.target || '',
+                            isEditing: false,
+                          }
+                        : undefined,
+                    suggestionCard:
+                      routeRes.mode === 'needs_confirmation' && routeRes.suggestion
+                        ? { suggestion: routeRes.suggestion, status: 'pending' }
+                        : undefined,
+                    unsupportedAppName:
+                      routeRes.mode === 'unsupported_app' ? routeRes.target || '' : undefined,
+                  }
+                : m
+            )
+          );
+          if (convId) {
+            try {
+              const saved = await api.conversations.appendMessage(convId, {
+                role: 'assistant',
+                content: replyText,
+                model_name: 'level2-actions',
+                provider: 'actions',
+                branch_id: targetBranchId,
+                status: 'completed',
+              });
+              if (saved?.id) {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantMsgId ? { ...m, id: String(saved.id) } : m))
+                );
+              }
+              onConversationUpdated();
+            } catch (_) {}
+          }
+          return;
+        }
+      }
+
+      // Direct fallback for local computer commands if sidecar orchestrator was unreachable
+      const computerCmd = !orchRes ? parseComputerCommand(promptText) : null;
+      if (computerCmd) {
+        let replyText = '';
+        let status: 'completed' | 'failed' = 'completed';
+        try {
+          const res = await api.computer.act(computerCmd.command);
+          const targetDesc = res.target_exe ? ` on ${res.target_exe}` : '';
+          replyText = `Done: ${computerCmd.label}${targetDesc}.`;
+        } catch (err: any) {
+          status = 'failed';
+          replyText = `[Notice: ${err?.message || 'Mouse & keyboard control is disabled. Open Actions & Routines and click Enable Control first.'}]`;
+        }
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: replyText,
+                  model: 'win32-sendinput',
+                  provider: 'computer',
+                  isMock: false,
+                  status,
+                }
+              : m
+          )
+        );
+        return;
+      }
+
+      try {
+        const routeRes = !orchRes ? await api.actions.route(promptText, 'user_typed') : null;
+        if (routeRes?.handled) {
           const replyText = routeRes.reply || 'Done.';
           const webStep = routeRes.steps?.find((s) => s.action === 'open_url');
           setMessages((prev) =>
@@ -1521,24 +1687,42 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                             </>
                           )}
                         </button>
+                        {(m.status === 'failed' ||
+                          m.wasCancelled ||
+                          m.content.startsWith('[Notice:') ||
+                          m.content.startsWith('[Inference error:') ||
+                          m.content === '[Stopped]') && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              if (activeConversationId && !String(m.id).startsWith('ai-')) {
+                                void handleRegenerateMessage(m.id);
+                                return;
+                              }
+                              const idx = messages.findIndex((item) => item.id === m.id);
+                              const prevUser =
+                                idx > 0
+                                  ? [...messages.slice(0, idx)].reverse().find((item) => item.role === 'user')
+                                  : undefined;
+                              if (prevUser?.content) {
+                                void handleSend(prevUser.content);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-[var(--spatial-soft)] hover:bg-[var(--spatial-soft-hover)] text-spatial-amber font-medium inline-flex items-center gap-1 disabled:opacity-40"
+                            title="Retry failed, low-RAM, or interrupted response"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Retry</span>
+                          </button>
+                        )}
                         {activeConversationId && !String(m.id).startsWith('ai-') && (
                           <>
-                            {(m.status === 'failed' ||
+                            {!(m.status === 'failed' ||
                               m.wasCancelled ||
                               m.content.startsWith('[Notice:') ||
                               m.content.startsWith('[Inference error:') ||
-                              m.content === '[Stopped]') ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleRegenerateMessage(m.id)}
-                                className="px-2.5 py-1 rounded-full bg-[var(--spatial-soft)] hover:bg-[var(--spatial-soft-hover)] text-spatial-amber font-medium inline-flex items-center gap-1 disabled:opacity-40"
-                                title="Retry failed or interrupted response"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>Retry</span>
-                              </button>
-                            ) : (
+                              m.content === '[Stopped]') && (
                               <button
                                 type="button"
                                 disabled={isBusy}
@@ -1972,15 +2156,14 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
               setInput(e.target.value);
             }}
             onKeyDown={handleKeyDown}
-            disabled={isBusy}
             placeholder={
               isStopping
-                ? `Stopping ${activeSpec.display_name}...`
+                ? `Stopping ${activeSpec.display_name}... (you can draft your next prompt)`
                 : isGenerating
-                ? `Generating with ${activeSpec.display_name}...`
+                ? `Generating with ${activeSpec.display_name}... (type your next prompt)`
                 : 'Ask NexusBlob anything... (or press Alt+Shift+V for Voice)'
             }
-            className="flex-1 bg-transparent border-none text-sm text-code-ink placeholder:text-code-muted py-1.5 focus:outline-none resize-none max-h-28 disabled:opacity-50"
+            className="flex-1 bg-transparent border-none text-sm text-code-ink placeholder:text-code-muted py-1.5 focus:outline-none resize-none max-h-28"
           />
 
           <button

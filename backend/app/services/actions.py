@@ -52,17 +52,46 @@ _SESSION_TRUSTED_HOSTS: Set[str] = set()
 
 SITE_ALLOWLIST: Dict[str, Tuple[str, str]] = {
     "youtube": ("YouTube", "https://www.youtube.com"),
+    "spotify": ("Spotify Web", "https://open.spotify.com"),
     "google": ("Google", "https://www.google.com"),
     "github": ("GitHub", "https://github.com"),
     "gmail": ("Gmail", "https://mail.google.com"),
+    "instagram": ("Instagram", "https://www.instagram.com"),
+    "reddit": ("Reddit", "https://www.reddit.com"),
+    "wikipedia": ("Wikipedia", "https://en.wikipedia.org"),
+    "twitter": ("X (Twitter)", "https://x.com"),
+    "netflix": ("Netflix", "https://www.netflix.com"),
+    "amazon": ("Amazon", "https://www.amazon.com"),
+    "linkedin": ("LinkedIn", "https://www.linkedin.com"),
+    "chatgpt": ("ChatGPT", "https://chatgpt.com"),
+    "whatsapp": ("WhatsApp Web", "https://web.whatsapp.com"),
+    "discord": ("Discord Web", "https://discord.com/app"),
 }
 _OPEN_SITE_ALIASES: Dict[str, str] = {
     "youtube": "youtube",
     "you tube": "youtube",
+    "youtub": "youtube",
     "yt": "youtube",
+    "spotify": "spotify",
+    "spotfy": "spotify",
+    "spotyfy": "spotify",
+    "spotify web": "spotify",
     "google": "google",
     "github": "github",
     "gmail": "gmail",
+    "instagram": "instagram",
+    "insta": "instagram",
+    "reddit": "reddit",
+    "wikipedia": "wikipedia",
+    "wiki": "wikipedia",
+    "twitter": "twitter",
+    "x": "twitter",
+    "netflix": "netflix",
+    "amazon": "amazon",
+    "linkedin": "linkedin",
+    "chatgpt": "chatgpt",
+    "whatsapp web": "whatsapp",
+    "discord web": "discord",
 }
 
 APP_ALLOWLIST: Dict[str, Dict[str, Any]] = {
@@ -1453,6 +1482,97 @@ async def route_level2_message(message: str, input_source: str = "unknown") -> D
     uia_intent = _detect_desktop_uia_intent(raw_cmd)
     if uia_intent is not None:
         return uia_intent
+
+    # Direct YouTube auto-play / search (resolves exact watch?v=... URL when playing):
+    yt_play_match = (
+        re.match(
+            r"^(?:open|launch|go\s+to)?\s*(?:youtube|you\s+tube|youtub|yt)\s+(?:(?:and|then)\s+)?(?:play|watch|search|sarch|find|chalao)\s+(?:for\s+)?(.+?)(?:\s+(?:and|then)\s+play(?:\s+it|\s+video|\s+song)?)?$",
+            raw_cmd,
+            flags=re.IGNORECASE,
+        )
+        or re.match(
+            r"^(?:play|watch)\s+(?:video\s+|song\s+)?(.+?)\s+(?:on|in)\s+(?:youtube|you\s+tube|youtub|yt)$",
+            raw_cmd,
+            flags=re.IGNORECASE,
+        )
+    )
+    if yt_play_match:
+        yt_query = yt_play_match.group(1).strip(" \"'.,")
+        if yt_query:
+            yt_url = resolve_youtube_play_url(yt_query)
+            try:
+                _open_url_safely(yt_url)
+                is_watch = "watch?v=" in yt_url
+                reply = (
+                    f"Opened & playing \"{yt_query}\" on YouTube."
+                    if is_watch
+                    else f"Opened YouTube search for \"{yt_query}\" (could not resolve direct video URL)."
+                )
+                log = record_action_log("open_url", yt_url, reply)
+                return {
+                    "handled": True,
+                    "executed": True,
+                    "mode": "executed",
+                    "action": "open_url",
+                    "target": yt_url,
+                    "reply": reply,
+                    "log": log,
+                }
+            except Exception as exc:
+                return {
+                    "handled": True,
+                    "executed": False,
+                    "mode": "failed",
+                    "action": "open_url",
+                    "target": yt_url,
+                    "reply": f"Could not open YouTube: {exc}",
+                }
+
+    # Direct Spotify Web search / play (no .exe required):
+    # e.g. "open spotify and search star boy and play song", "play star boy on spotify", "spotfy on web search star boy"
+    spotify_match = (
+        re.match(
+            r"^(?:open|launch|go\s+to)?\s*(?:spot(?:i|y)?fy)(?:\s+on\s+(?:the\s+)?web|\s+web)?\s+(?:(?:and|then)\s+)?(?:search|sarch|find|play|listen(?:\s+to)?)\s+(?:for\s+)?(.+?)(?:\s+(?:and|then)\s+play(?:\s+(?:the\s+)?song|\s+it)?)?$",
+            raw_cmd,
+            flags=re.IGNORECASE,
+        )
+        or re.match(
+            r"^(?:play|search|sarch|find|listen(?:\s+to)?)\s+(?:song\s+)?(.+?)\s+(?:on|in)\s+(?:spot(?:i|y)?fy)(?:\s+web)?$",
+            raw_cmd,
+            flags=re.IGNORECASE,
+        )
+    )
+    if spotify_match:
+        from urllib.parse import quote_plus
+        song_query = spotify_match.group(1).strip(" \"'.,")
+        if song_query:
+            spotify_url = f"https://open.spotify.com/search/{quote_plus(song_query)}"
+            try:
+                _open_url_safely(spotify_url)
+                reply = (
+                    f"Opened Spotify Web search for \"{song_query}\". "
+                    "Note: Spotify Web blocks URL-only auto-play (login/DRM) — "
+                    f"say \"play {song_query} on youtube\" to auto-play right away."
+                )
+                log = record_action_log("open_url", spotify_url, reply)
+                return {
+                    "handled": True,
+                    "executed": True,
+                    "mode": "executed",
+                    "action": "open_url",
+                    "target": spotify_url,
+                    "reply": reply,
+                    "log": log,
+                }
+            except Exception as exc:
+                return {
+                    "handled": True,
+                    "executed": False,
+                    "mode": "failed",
+                    "action": "open_url",
+                    "target": spotify_url,
+                    "reply": f"Could not open Spotify Web: {exc}",
+                }
 
     # Keep 'open youtube and play <query>' together as a single online YouTube intent
     if re.match(r"^(?:open|launch)\s+(?:youtube|yt)\s+(?:(?:and|then)\s+)?(?:play|watch|search|chalao)\s+.+$", raw_cmd, flags=re.IGNORECASE):

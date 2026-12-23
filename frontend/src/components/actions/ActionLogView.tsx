@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Eye, FolderOpen, Globe, Monitor, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Terminal, Trash2, Zap } from 'lucide-react';
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
+import { ComputerControlCard } from './ComputerControlCard';
 import {
   ActivityTimelineItem,
   CustomAllowlistApp,
@@ -218,6 +219,9 @@ export const ActionLogView: React.FC = () => {
             <span>Refresh</span>
           </button>
         </div>
+
+        {/* Live Win32 Mouse & Keyboard Control (Rust SendInput) */}
+        <ComputerControlCard />
 
         {/* Batch 8: Timeline-Mined One-Click Routines */}
         <div className="vision-pill rounded-3xl p-5 space-y-3 nx-reveal" style={{ '--nx-delay': '40ms' } as React.CSSProperties}>

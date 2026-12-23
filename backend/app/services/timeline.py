@@ -210,31 +210,11 @@ def undo_timeline_event(event_id: int) -> Dict[str, Any]:
         }
 
     if undo_kind == "memory_create":
-        from app.services.memory import MemoryService
-
-        deleted = MemoryService().delete_memory(undo_ref)
-        with get_db_cursor() as cursor:
-            cursor.execute(
-                "UPDATE activity_timeline SET undo_status = 'undone' WHERE id = ?",
-                (int(event_id),),
-            )
-        reply = (
-            f"Undid saved memory '{entry['target']}'."
-            if deleted
-            else f"Memory '{entry['target']}' was already removed."
-        )
-        record_timeline_event(
-            event_type="undo_action",
-            action="undo_memory",
-            target=entry["target"],
-            result=reply,
-            undoable=False,
-        )
         return {
-            "undone": True,
+            "undone": False,
             "event_id": int(event_id),
             "undo_kind": undo_kind,
-            "reply": reply,
+            "reply": "Memory feature has been removed.",
         }
 
     if undo_kind == "allowlist_custom":

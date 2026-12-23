@@ -1,12 +1,11 @@
 """
-Batch 3D Tests: Memory Secret Scrubber Safety Net.
+Secret Scrubber Safety Net Unit Tests.
 
 Verifies:
 1. Common secret patterns (API keys, GitHub/Slack/AWS/Google tokens, JWTs, Bearer headers,
    PEM private keys, URLs with embedded passwords, explicit secret assignments) are rejected
-   on both add_memory and update_memory as well as via /api/memory HTTP endpoints.
-2. Error responses never echo or leak the rejected secret text.
-3. Normal engineering notes, architectural preferences, and non-secret code snippets pass unblocked.
+   without echoing or leaking the rejected secret text.
+2. Normal engineering notes, architectural preferences, and non-secret code snippets pass unblocked.
 """
 import os
 import sys
@@ -14,23 +13,10 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from tests.isolation import IsolatedNexusDB, create_test_client
 from app.core.scrubber import SecretDetectedError, assert_no_secrets, scan_for_secret
-from app.main import app
-from app.services.memory import MemoryService
 
 
-class TestMemorySecretScrubber(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls._db_isolation = IsolatedNexusDB().enter()
-        cls.client = create_test_client(app)
-        cls.mem_service = MemoryService()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._db_isolation.exit()
-
+class TestSecretScrubber(unittest.TestCase):
     def test_01_blocks_common_secret_patterns_without_echoing_value(self):
         """Common credential shapes must be blocked without leaking matched secrets."""
         secrets_samples = [
@@ -50,51 +36,15 @@ class TestMemorySecretScrubber(unittest.TestCase):
 
         for sample in secrets_samples:
             category = scan_for_secret(sample)
-            self.assertIsNotNone(category, f"Expected secret pattern match for category sample")
+            self.assertIsNotNone(category, "Expected secret pattern match for sample")
             with self.assertRaises(SecretDetectedError) as ctx:
-                self.mem_service.add_memory("technical_doc", "bad_entry", sample)
+                assert_no_secrets("bad_entry", sample)
             self.assertNotIn(sample, str(ctx.exception))
 
-            # Must also fail via REST endpoint with HTTP 400 and no leaked secret in body
-            res = self.client.post(
-                "/api/memory/add",
-                json={"category": "technical_doc", "key": "api_note", "content": sample},
-            )
-            self.assertEqual(res.status_code, 400)
-            self.assertNotIn(sample, res.text)
-
-    def test_02_blocks_secrets_on_key_and_on_update_endpoint(self):
-        """Scrubber must guard memory keys as well as PUT /api/memory/{id} updates."""
-        bad_token = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4"
-        with self.assertRaises(SecretDetectedError):
-            self.mem_service.add_memory("technical_doc", bad_token, "harmless description")
-
-        # Create clean entry first
-        created = self.client.post(
-            "/api/memory/add",
-            json={"category": "project_decision", "key": "auth_strategy", "content": "Use OS keyring for OAuth tokens"},
-        )
-        self.assertEqual(created.status_code, 200)
-        mem_id = created.json()["id"]
-
-        # Attempt to overwrite clean entry with a secret via PUT
-        upd = self.client.put(
-            f"/api/memory/{mem_id}",
-            json={"content": "client_secret=super-secret-value-9999"},
-        )
-        self.assertEqual(upd.status_code, 400)
-        self.assertNotIn("super-secret-value-9999", upd.text)
-
-        # Confirm original clean content stayed intact
-        items = self.client.get("/api/memory/list?category=project_decision").json()
-        matched = [m for m in items if m["id"] == mem_id]
-        self.assertEqual(len(matched), 1)
-        self.assertEqual(matched[0]["content"], "Use OS keyring for OAuth tokens")
-
-    def test_03_normal_technical_notes_are_never_falsely_blocked(self):
-        """Normal developer notes and architecture prose must store cleanly without false positives."""
+    def test_02_normal_technical_notes_are_never_falsely_blocked(self):
+        """Normal developer notes and architecture prose must pass without false positives."""
         safe_notes = [
-            ("ui_palette", "Obsidian #0B0C10 with subtle lavender #9D8CFF accent"),
+            ("ui_palette", "Obsidian #0B0C10 with subtle accent"),
             ("auth_header", "Frontend sends X-NEXUS-Token header on localhost 127.0.0.1:8765"),
             ("local_db_note", "Use postgres://localhost/app cleanly or SQLite WAL on http://127.0.0.1:8765"),
             ("security_rule", "Store Gmail OAuth tokens in Windows keyring, never store password in plain memory"),
@@ -104,12 +54,6 @@ class TestMemorySecretScrubber(unittest.TestCase):
 
         for key, content in safe_notes:
             assert_no_secrets(key, content)
-            res = self.client.post(
-                "/api/memory/add",
-                json={"category": "personal_preference", "key": key, "content": content},
-            )
-            self.assertEqual(res.status_code, 200, f"Falsely blocked harmless note '{key}': {res.text}")
-            self.assertEqual(res.json()["status"], "stored")
 
 
 if __name__ == "__main__":

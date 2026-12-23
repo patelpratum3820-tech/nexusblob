@@ -1,14 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowUp,
-  Check,
-  Clock,
   Cpu,
-  Mail,
   MessageSquare,
   Mic,
   Play,
-  Plus,
   RefreshCw,
   ShieldCheck,
   Zap,
@@ -17,9 +13,7 @@ import { api } from '../../services/api';
 import {
   AIProviderStatus,
   ConversationSummary,
-  EmailNotificationItem,
   NavigationTab,
-  NoteItem,
   ResourceMetrics,
   SavedRoutineItem,
 } from '../../types';
@@ -52,29 +46,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenTab,
 }) => {
   const greeting = getTimeGreeting();
-  const [notes, setNotes] = useState<NoteItem[]>([]);
   const [routines, setRoutines] = useState<SavedRoutineItem[]>([]);
-  const [emailEnabled, setEmailEnabled] = useState(false);
-  const [emailAlerts, setEmailAlerts] = useState<EmailNotificationItem[]>([]);
-  const [newTaskText, setNewTaskText] = useState('');
-  const [addingTask, setAddingTask] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [loading, setLoading] = useState(false);
 
   const loadRealDashboardData = async () => {
     setLoading(true);
     try {
-      const [notesList, routineData, emailStatus] = await Promise.all([
-        api.notes.list(undefined, false).catch(() => []),
-        api.actions.routines().catch(() => ({ routines: [], suggestions: [] })),
-        api.email.status().catch(() => null),
-      ]);
-      setNotes(notesList || []);
+      const routineData = await api.actions.routines().catch(() => ({ routines: [], suggestions: [] }));
       setRoutines((routineData?.routines || []).filter((r: SavedRoutineItem) => r.status === 'approved'));
-      if (emailStatus) {
-        setEmailEnabled(Boolean(emailStatus.enabled));
-        setEmailAlerts(emailStatus.notifications || []);
-      }
     } finally {
       setLoading(false);
     }
@@ -83,25 +63,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   useEffect(() => {
     void loadRealDashboardData();
   }, []);
-
-  const handleToggleNote = async (item: NoteItem) => {
-    try {
-      await api.notes.update(item.id, { is_done: !item.is_done });
-      setNotes((prev) => prev.filter((n) => n.id !== item.id));
-    } catch {}
-  };
-
-  const handleAddNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newTaskText.trim();
-    if (!clean) return;
-    try {
-      const created = await api.notes.create({ kind: 'todo', title: clean });
-      setNotes((prev) => [created, ...prev]);
-      setNewTaskText('');
-      setAddingTask(false);
-    } catch {}
-  };
 
   const handleBottomChatSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,7 +87,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 <span className="font-mono text-spatial-ink">
                   {providerStatus?.active_display_name || 'Local'} ({selectedModel})
                 </span>{' '}
-                · {notes.length} open tasks · {routines.length} approved routines
+                · {routines.length} approved routines · {conversations.length} chats
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -148,76 +109,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </div>
         </div>
 
-        {/* 3-Column Bento Grid backed strictly by real local APIs */}
+        {/* 2-Column Bento Grid backed strictly by real local APIs */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
-          {/* Column 1: Notes & Reminders (Real SQLite `notes_items`) */}
-          <section className="md:col-span-4 glass-card rounded-[22px] p-4 flex flex-col justify-between gap-3">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-spatial-ink inline-flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-spatial-teal" />
-                  <span>Tasks &amp; Reminders</span>
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setAddingTask((v) => !v)}
-                  className="p-1 rounded-full hover:bg-[var(--spatial-soft)] text-spatial-muted hover:text-spatial-ink"
-                  title="Add local task"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
-
-              {addingTask && (
-                <form onSubmit={handleAddNote} className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={newTaskText}
-                    onChange={(e) => setNewTaskText(e.target.value)}
-                    placeholder="Add task or reminder..."
-                    className="flex-1 min-w-0 rounded-full vision-field px-3 py-1.5 text-xs focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-full bg-spatial-ink text-spatial-inv text-xs font-medium"
-                  >
-                    Add
-                  </button>
-                </form>
-              )}
-
-              {notes.length === 0 ? (
-                <div className="text-xs text-spatial-muted py-4 text-center">
-                  No open tasks or reminders saved locally yet.
-                </div>
-              ) : (
-                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
-                  {notes.slice(0, 6).map((n) => (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={() => void handleToggleNote(n)}
-                      className="w-full text-left px-3 py-2 rounded-xl vision-field hover:bg-[var(--spatial-soft-hover)] flex items-center gap-2 text-xs"
-                    >
-                      <Check className="w-3.5 h-3.5 text-spatial-teal shrink-0" />
-                      <span className="truncate text-spatial-ink font-medium">{n.title}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onOpenTab('memory')}
-              className="text-[11px] font-medium text-spatial-teal hover:underline text-left"
-            >
-              Manage Memory &amp; Context &rarr;
-            </button>
-          </section>
-
-          {/* Column 2: Obsidian Featured Workspace & Voice Ribbon */}
-          <section className="md:col-span-4 obsidian-card rounded-[22px] p-4 flex flex-col justify-between gap-3">
+          {/* Column 1: Obsidian Featured Workspace & Voice Ribbon */}
+          <section className="md:col-span-6 obsidian-card rounded-[22px] p-4 flex flex-col justify-between gap-3">
             <div className="space-y-1">
               <div className="inline-flex items-center gap-1.5 text-[11px] text-sky-300 font-medium">
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -253,8 +148,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
           </section>
 
-          {/* Column 3: Real Approved Routines + Read-Only Email Alerts */}
-          <section className="md:col-span-4 glass-card rounded-[22px] p-4 flex flex-col justify-between gap-3">
+          {/* Column 2: Real Approved Routines */}
+          <section className="md:col-span-6 glass-card rounded-[22px] p-4 flex flex-col justify-between gap-3">
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-spatial-ink inline-flex items-center gap-1.5">
@@ -294,37 +189,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   ))}
                 </div>
               )}
-
-              <div className="pt-2 border-t border-[var(--spatial-border)] space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-spatial-ink">
-                    <Mail className="w-3.5 h-3.5 text-spatial-teal" />
-                    <span>Email Notifier</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenTab('settings')}
-                    className="text-[11px] text-spatial-teal hover:underline"
-                  >
-                    {emailEnabled ? 'Configured' : 'Set up'}
-                  </button>
-                </div>
-                {!emailEnabled ? (
-                  <p className="text-[11px] text-spatial-muted">
-                    Email Notifier is OFF. Metadata-only checks require explicit setup in Settings.
-                  </p>
-                ) : emailAlerts.length === 0 ? (
-                  <p className="text-[11px] text-spatial-muted">No new alerts synced yet.</p>
-                ) : (
-                  <div className="space-y-1">
-                    {emailAlerts.slice(0, 2).map((a) => (
-                      <div key={a.id} className="text-[11px] truncate text-spatial-ink">
-                        <span className="font-semibold">{a.sender}:</span> {a.subject}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
             </div>
 
             {conversations.length > 0 && (

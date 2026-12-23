@@ -8,18 +8,16 @@ import { VoiceStudioView } from './components/voice/VoiceStudioView';
 import { GlassIntroOverlay } from './components/intro/GlassIntroOverlay';
 import { ProjectDiscovery } from './components/discovery/ProjectDiscovery';
 import { ProjectList } from './components/projects/ProjectList';
-import { MemoryManager } from './components/memory/MemoryManager';
 import { ResearchView } from './components/research/ResearchView';
 import { ActionLogView } from './components/actions/ActionLogView';
 import { SettingsView } from './components/settings/SettingsView';
-import { AlertTriangle, Bell, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, X } from 'lucide-react';
 import {
   AIModelCatalogItem,
   AIModelCatalogResponse,
   AIProviderStatus,
   ConversationSummary,
   NavigationTab,
-  NoteItem,
   Project,
   ResourceMetrics,
   ScreenContextHandoff,
@@ -120,7 +118,6 @@ export const App: React.FC = () => {
   const [isBusy, setIsBusy] = useState(false);
   const [pendingExternalPrompt, setPendingExternalPrompt] = useState<string | null>(null);
   const [attachedScreenContext, setAttachedScreenContext] = useState<ScreenContextHandoff | null>(null);
-  const [dueReminders, setDueReminders] = useState<NoteItem[]>([]);
 
   const [metrics, setMetrics] = useState<ResourceMetrics>({
     cpu_percent: 12.0,
@@ -188,28 +185,20 @@ export const App: React.FC = () => {
   useEffect(() => {
     void refreshConversations();
     void refreshMetadata(true);
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem('nexus_computer_control_enabled') === '1') {
+        void api.computer
+          .status()
+          .then((s) => {
+            if (s && !s.enabled && !s.emergency_stopped) {
+              return api.computer.setEnabled(true);
+            }
+            return null;
+          })
+          .catch(() => {});
+      }
+    } catch {}
   }, [refreshConversations, refreshMetadata]);
-
-  // Visible reminder checker (paused when hidden/minimized/mini mode)
-  useEffect(() => {
-    if (!isWindowVisible) return;
-    let mounted = true;
-    const checkDue = async () => {
-      try {
-        const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
-          .toISOString()
-          .slice(0, 16);
-        const due = await api.notes.getDue(nowLocal);
-        if (mounted) setDueReminders(due);
-      } catch (_) {}
-    };
-    void checkDue();
-    const timer = setInterval(checkDue, 30000);
-    return () => {
-      mounted = false;
-      clearInterval(timer);
-    };
-  }, [isWindowVisible]);
 
   useEffect(() => {
     window.nexusAPI?.system?.setGenerationBusy?.(isBusy);
@@ -228,13 +217,6 @@ export const App: React.FC = () => {
       if (off) off();
     };
   }, []);
-
-  const handleMarkReminderDone = async (id: string) => {
-    try {
-      await api.notes.update(id, { is_done: true });
-      setDueReminders((prev) => prev.filter((r) => r.id !== id));
-    } catch (_) {}
-  };
 
   const executeModelSwitch = async (model: AIModelCatalogItem, explicitConfirm: boolean) => {
     setSwitchError(null);
@@ -363,34 +345,6 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {dueReminders.length > 0 && (
-        <div className="max-w-7xl w-full mx-auto px-4 py-2 rounded-full vision-pill flex items-center justify-between gap-3 text-xs text-spatial-amber shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Bell className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-medium truncate">
-              Reminder due: {dueReminders[0].title}
-              {dueReminders.length > 1 ? ` (+${dueReminders.length - 1} more)` : ''}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleMarkReminderDone(dueReminders[0].id)}
-              className="px-3 py-0.5 rounded-full bg-spatial-ink text-spatial-inv text-[11px] font-medium"
-            >
-              Done
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('memory')}
-              className="px-3 py-0.5 rounded-full vision-field text-[11px]"
-            >
-              View All
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Main Spatial Workspace: Floating Sidebar + Active Glass Container + Optional Drawer */}
       <div className="max-w-7xl w-full mx-auto flex-1 flex items-stretch gap-4 min-h-0 overflow-hidden">
         <Sidebar
@@ -491,8 +445,6 @@ export const App: React.FC = () => {
           {activeTab === 'research' && <ResearchView />}
 
           {activeTab === 'actions' && <ActionLogView />}
-
-          {activeTab === 'memory' && <MemoryManager />}
 
           {activeTab === 'settings' && (
             <SettingsView

@@ -6,7 +6,6 @@ export type NavigationTab =
   | 'discovery'
   | 'research'
   | 'actions'
-  | 'memory'
   | 'settings';
 export type ApprovalScope = 'once' | 'session' | 'always';
 
@@ -1330,6 +1329,11 @@ export interface NexusBridge {
     pickExecutable?: () => Promise<{ displayName?: string; executablePath?: string; error?: string } | null>;
     openModelsFolder?: () => Promise<string>;
     importGgufModel?: () => Promise<{ fileName?: string; destPath?: string; error?: string } | null>;
+    scanGgufModels?: () => Promise<{
+      modelsDir: string;
+      files: Array<{ fileName: string; sourcePath: string; sizeGb: number; alreadyInModels: boolean }>;
+    }>;
+    copyGgufModel?: (sourcePath: string) => Promise<{ fileName?: string; destPath?: string; error?: string }>;
   };
   companion: {
     onStateChange: (callback: (state: any) => void) => () => void;

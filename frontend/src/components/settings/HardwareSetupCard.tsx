@@ -32,6 +32,105 @@ export const HardwareSetupCard: React.FC = () => {
   const [removeTagInput, setRemoveTagInput] = useState('');
   const [removeChecked, setRemoveChecked] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [scanningGguf, setScanningGguf] = useState(false);
+  const [copyingGgufPath, setCopyingGgufPath] = useState<string | null>(null);
+  const [foundGgufFiles, setFoundGgufFiles] = useState<
+    Array<{ fileName: string; sourcePath: string; sizeGb: number; alreadyInModels: boolean }>
+  >([]);
+
+  const handleScanGguf = async (silent: boolean = false) => {
+    const fn = window.nexusAPI?.system?.scanGgufModels;
+    if (!fn) {
+      if (!silent) {
+        setNotice({ text: 'GGUF PC scan requires the NexusBlob desktop app.', isError: true });
+      }
+      return;
+    }
+    setScanningGguf(true);
+    if (!silent) setNotice(null);
+    try {
+      const res = await fn();
+      setFoundGgufFiles(res.files || []);
+      if (!silent) {
+        setNotice({
+          text:
+            res.files.length > 0
+              ? `Found ${res.files.length} valid .gguf model(s) on your PC.`
+              : 'No .gguf files found in Downloads, Desktop, Documents, or common model folders.',
+        });
+      }
+    } catch (err: any) {
+      if (!silent) {
+        setNotice({ text: err?.message || 'Could not scan PC for .gguf files.', isError: true });
+      }
+    } finally {
+      setScanningGguf(false);
+    }
+  };
+
+  const handleCopyAllGguf = async () => {
+    const fn = window.nexusAPI?.system?.copyGgufModel;
+    if (!fn) return;
+    const pending = foundGgufFiles.filter((f) => !f.alreadyInModels);
+    if (pending.length === 0) return;
+    setCopyingGgufPath('__all__');
+    setNotice(null);
+    let copied = 0;
+    try {
+      for (const f of pending) {
+        const res = await fn(f.sourcePath);
+        if (!res?.error) {
+          copied++;
+          setFoundGgufFiles((prev) =>
+            prev.map((item) =>
+              item.sourcePath === f.sourcePath ? { ...item, alreadyInModels: true } : item
+            )
+          );
+        }
+      }
+      setNotice({ text: `Copied ${copied} of ${pending.length} .gguf model(s) into backend/models/.` });
+    } catch (err: any) {
+      setNotice({ text: err?.message || 'Failed to copy .gguf models.', isError: true });
+    } finally {
+      setCopyingGgufPath(null);
+    }
+  };
+
+  const handleCopyGguf = async (sourcePath: string) => {
+    const fn = window.nexusAPI?.system?.copyGgufModel;
+    if (!fn) return;
+    setCopyingGgufPath(sourcePath);
+    setNotice(null);
+    try {
+      const res = await fn(sourcePath);
+      if (res?.error) {
+        setNotice({ text: res.error, isError: true });
+      } else {
+        setNotice({ text: `Copied ${res.fileName} into backend/models/. Refresh model selector to use it.` });
+        setFoundGgufFiles((prev) =>
+          prev.map((f) => (f.sourcePath === sourcePath ? { ...f, alreadyInModels: true } : f))
+        );
+      }
+    } catch (err: any) {
+      setNotice({ text: err?.message || 'Failed to copy .gguf file.', isError: true });
+    } finally {
+      setCopyingGgufPath(null);
+    }
+  };
+
+  const handleImportGgufDialog = async () => {
+    const fn = window.nexusAPI?.system?.importGgufModel;
+    if (!fn) return;
+    setNotice(null);
+    try {
+      const res = await fn();
+      if (!res) return;
+      if (res.error) setNotice({ text: res.error, isError: true });
+      else setNotice({ text: `Imported ${res.fileName} into backend/models/.` });
+    } catch (err: any) {
+      setNotice({ text: err?.message || 'GGUF import failed.', isError: true });
+    }
+  };
 
   const loadSetup = async () => {
     setLoading(true);
@@ -47,6 +146,9 @@ export const HardwareSetupCard: React.FC = () => {
 
   useEffect(() => {
     void loadSetup();
+    if (window.nexusAPI?.system?.scanGgufModels) {
+      void handleScanGguf(true);
+    }
   }, []);
 
   const handlePrepareLifecycle = async (action: 'pull' | 'update' | 'remove', model: SetupCatalogModelItem) => {
@@ -225,6 +327,85 @@ export const HardwareSetupCard: React.FC = () => {
           {notice.text}
         </div>
       )}
+
+      {/* One-Click Local GGUF Model Finder & Copier */}
+      <div className="vision-field rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-spatial-ink">
+              Find &amp; Import Local <code className="font-mono">.gguf</code> Models
+            </div>
+            <p className="text-[10.5px] text-spatial-muted">
+              Scans Downloads, Desktop, Documents &amp; model folders and copies valid GGUF files into <code className="font-mono">backend/models/</code> (originals stay untouched).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={scanningGguf}
+              onClick={() => void handleScanGguf(false)}
+              className="px-3 py-1.5 rounded-full bg-spatial-ink text-spatial-inv text-[11px] font-semibold disabled:opacity-40"
+            >
+              {scanningGguf ? 'Scanning...' : 'Rescan PC'}
+            </button>
+            {foundGgufFiles.some((f) => !f.alreadyInModels) && (
+              <button
+                type="button"
+                disabled={copyingGgufPath !== null}
+                onClick={() => void handleCopyAllGguf()}
+                className="px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-spatial-green text-[11px] font-semibold disabled:opacity-40"
+              >
+                {copyingGgufPath === '__all__' ? 'Copying All...' : 'Copy All'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleImportGgufDialog()}
+              className="px-3 py-1.5 rounded-full vision-field text-[11px] font-medium text-spatial-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            >
+              Browse File
+            </button>
+            <button
+              type="button"
+              onClick={() => void window.nexusAPI?.system?.openModelsFolder?.()}
+              className="px-3 py-1.5 rounded-full vision-field text-[11px] font-medium text-spatial-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            >
+              Open Folder
+            </button>
+          </div>
+        </div>
+        {foundGgufFiles.length > 0 && (
+          <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+            {foundGgufFiles.map((f) => (
+              <div
+                key={f.sourcePath}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] text-[11px]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-mono font-medium text-spatial-ink truncate">{f.fileName}</div>
+                  <div className="text-[10px] text-spatial-muted truncate" title={f.sourcePath}>
+                    {f.sizeGb} GB · {f.sourcePath}
+                  </div>
+                </div>
+                {f.alreadyInModels ? (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-spatial-green font-semibold shrink-0">
+                    Ready in App
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={copyingGgufPath !== null}
+                    onClick={() => void handleCopyGguf(f.sourcePath)}
+                    className="px-2.5 py-1 rounded-full bg-spatial-ink text-spatial-inv font-semibold disabled:opacity-40 shrink-0"
+                  >
+                    {copyingGgufPath === f.sourcePath ? 'Copying...' : 'Copy to App'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {setupStatus?.models && (
         <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">

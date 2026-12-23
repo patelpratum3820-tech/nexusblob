@@ -36,6 +36,11 @@ export interface NexusIPCBridge {
     pickExecutable: () => Promise<{ displayName?: string; executablePath?: string; error?: string } | null>;
     openModelsFolder: () => Promise<string>;
     importGgufModel: () => Promise<{ fileName?: string; destPath?: string; error?: string } | null>;
+    scanGgufModels: () => Promise<{
+      modelsDir: string;
+      files: Array<{ fileName: string; sourcePath: string; sizeGb: number; alreadyInModels: boolean }>;
+    }>;
+    copyGgufModel: (sourcePath: string) => Promise<{ fileName?: string; destPath?: string; error?: string }>;
   };
   companion: {
     onStateChange: (callback: (state: any) => void) => () => void;
@@ -121,6 +126,8 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     pickExecutable: () => ipcRenderer.invoke('dialog:pick-executable'),
     openModelsFolder: () => ipcRenderer.invoke('system:open-models-folder'),
     importGgufModel: () => ipcRenderer.invoke('dialog:import-gguf'),
+    scanGgufModels: () => ipcRenderer.invoke('system:scan-gguf-models'),
+    copyGgufModel: (sourcePath: string) => ipcRenderer.invoke('system:copy-gguf-model', sourcePath),
   },
   companion: {
     onStateChange: (callback: (state: any) => void) => {

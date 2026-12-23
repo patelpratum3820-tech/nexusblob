@@ -26,7 +26,6 @@ import app.api.ai_provider as api_ai_provider
 import app.api.resources as api_resources
 import app.api.system as api_system
 from app.db.database import get_db_path, get_setting, init_db, set_setting
-from app.services.memory import MemoryService
 from app.services.resource_mgr import ResourceManager
 
 
@@ -107,8 +106,6 @@ class TestDatabaseIsolation(unittest.TestCase):
         before_mtime = prod_db.stat().st_mtime if before_exists else None
 
         with IsolatedNexusDB():
-            mem = MemoryService()
-            mem.add_memory("technical_doc", "isolation_probe", "temporary value", source="test")
             set_setting("isolation_test_key", "never_in_prod")
 
         after_exists = prod_db.exists()

@@ -14,7 +14,6 @@ from tests.isolation import IsolatedNexusDB
 from app.db.database import init_db, get_db_cursor
 from app.services.resource_mgr import ResourceManager
 from app.services.discovery import DiscoveryService
-from app.services.memory import MemoryService
 from app.services.ai.mock import MockAIProvider
 import asyncio
 
@@ -71,31 +70,6 @@ class TestNexusBackend(unittest.TestCase):
         spec = service.generate_specification(session_id)
         self.assertEqual(spec["title"], "Test Ecom")
         self.assertEqual(len(spec["confirmed_decisions"]), 1)
-
-    def test_multitier_memory_engine(self):
-        mem = MemoryService()
-        res = mem.add_memory(
-            category="personal_preference",
-            key="theme_mode",
-            content="deep_obsidian",
-            source="user"
-        )
-        self.assertEqual(res["status"], "stored")
-
-        # Conflict detection test: update same key
-        res2 = mem.add_memory(
-            category="personal_preference",
-            key="theme_mode",
-            content="obsidian_purple_accent",
-            source="user"
-        )
-        self.assertTrue(res2["conflict_resolved"])
-        self.assertEqual(res2["prior_content"], "deep_obsidian")
-
-        # Retrieve active memories
-        active = mem.list_memories(category="personal_preference")
-        keys = [m["key"] for m in active if m["content"] == "obsidian_purple_accent"]
-        self.assertIn("theme_mode", keys)
 
     def test_mock_ai_provider(self):
         async def _test():

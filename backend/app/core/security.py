@@ -17,14 +17,14 @@ from app.core.config import DEFAULT_PORT
 
 _EPHEMERAL_FALLBACK_TOKEN = secrets.token_hex(32)
 
-PUBLIC_GET_PATHS: Set[str] = {"/", "/api/system/health", "/remote"}
+PUBLIC_GET_PATHS: Set[str] = {"/", "/api/system/health"}
 ALLOWED_CORS_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "null",
 ]
 ALLOWED_CORS_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
-ALLOWED_CORS_HEADERS = ["Content-Type", "X-NEXUS-Token", "X-NEXUS-Confirm", "X-NEXUS-Device-Token"]
+ALLOWED_CORS_HEADERS = ["Content-Type", "X-NEXUS-Token", "X-NEXUS-Confirm"]
 
 
 def get_expected_session_token() -> str:
@@ -49,18 +49,6 @@ def get_allowed_hosts() -> Set[str]:
             hosts.add(f"localhost:{p}")
     if os.environ.get("NEXUS_TESTING", "").strip() == "1":
         hosts.add("testserver")
-    try:
-        from app.services.remote_access import get_configured_tailscale_ip, is_remote_access_enabled
-
-        if is_remote_access_enabled():
-            ts_ip = get_configured_tailscale_ip()
-            if ts_ip:
-                hosts.add(ts_ip)
-                hosts.add(f"{ts_ip}:{DEFAULT_PORT}")
-                if env_port.isdigit():
-                    hosts.add(f"{ts_ip}:{int(env_port)}")
-    except Exception:
-        pass
     return hosts
 
 
@@ -137,49 +125,6 @@ class SessionAuthMiddleware:
             return
 
         headers = _extract_headers(scope)
-
-        # Mobile Tailscale-scoped API endpoints use revocable per-device tokens or 120s one-time pairing codes
-        if path.startswith("/api/remote/mobile/"):
-            try:
-                from app.services.remote_access import (
-                    is_remote_access_enabled,
-                    is_tailscale_ipv4,
-                    verify_remote_device_token,
-                )
-
-                if not is_remote_access_enabled():
-                    await _send_json_error(send, 403, "Remote access is currently disabled.")
-                    return
-
-                client_ip = (scope.get("client") or ("", 0))[0]
-                if (
-                    os.environ.get("NEXUS_TESTING", "").strip() != "1"
-                    and client_ip not in ("127.0.0.1", "::1", "")
-                    and not is_tailscale_ipv4(client_ip)
-                ):
-                    await _send_json_error(send, 403, "Remote mobile access is restricted to Tailscale private IPs.")
-                    return
-
-                if path == "/api/remote/mobile/pair":
-                    await self.app(scope, receive, send)
-                    return
-
-                dev_token = headers.get("x-nexus-device-token", "")
-                if not dev_token:
-                    auth_hdr = headers.get("authorization", "")
-                    if auth_hdr.lower().startswith("bearer "):
-                        dev_token = auth_hdr[7:].strip()
-
-                verify_remote_device_token(dev_token, client_ip=client_ip, endpoint=path)
-            except RuntimeError as exc:
-                await _send_json_error(send, 429, str(exc))
-                return
-            except PermissionError as exc:
-                await _send_json_error(send, 401, str(exc))
-                return
-
-            await self.app(scope, receive, send)
-            return
 
         provided_token = headers.get("x-nexus-token", "")
         expected_token = get_expected_session_token()

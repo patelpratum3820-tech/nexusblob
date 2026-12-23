@@ -135,7 +135,11 @@ export const Header: React.FC<HeaderProps> = ({
       ? 'bg-spatial-amber'
       : 'bg-spatial-green';
 
-  const chatSelectableModels = catalog.filter((m) => m.is_chat_allowed);
+  const isMockMode =
+    providerStatus?.active_provider_id === 'mock' || providerStatus?.is_mock_fallback;
+  const chatSelectableModels = catalog.filter(
+    (m) => m.is_chat_allowed && (isMockMode || m.is_installed)
+  );
   const healthLabel =
     metrics?.status === 'critical' ? 'Critical' : metrics?.status === 'constrained' ? 'Busy' : 'Normal';
   const healthColor =
@@ -207,6 +211,11 @@ export const Header: React.FC<HeaderProps> = ({
                   <div className="mx-1.5 mb-1 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[10.5px] text-spatial-amber leading-snug">
                     No live Ollama runtime detected. Add <code className="font-mono">.gguf</code> into{' '}
                     <code className="font-mono">backend/models</code> and click Refresh.
+                  </div>
+                )}
+                {chatSelectableModels.length === 0 && (
+                  <div className="mx-1.5 my-1 px-2.5 py-2 rounded-xl vision-field text-[11px] text-spatial-muted leading-snug">
+                    No downloaded models found yet. Open <strong>Settings &rarr; AI &amp; Hardware</strong> to download one or click <strong>Find .gguf on PC</strong>.
                   </div>
                 )}
                 {chatSelectableModels.map((m) => {

@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
   Bookmark,
-  Database,
   FileText,
   FolderKanban,
   Globe,
@@ -322,7 +321,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           { id: 'projects', label: 'Projects & Files', icon: FolderKanban },
           { id: 'research', label: 'Research Sources', icon: Globe },
           { id: 'actions', label: 'Actions & Routines', icon: History },
-          { id: 'memory', label: 'Memory & Notes', icon: Database },
           { id: 'settings', label: 'Settings', icon: Settings },
         ] as const).map((item) => {
           const Icon = item.icon;

@@ -10,24 +10,19 @@ import {
   Sun,
   Moon,
   Palette,
-  Database,
   Scale,
   Zap,
-  Sparkles,
-  Plug
+  Sparkles
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { NavigationTab, ResourceMetrics, ResourceLimits } from '../../types';
 import { NexusThemeMode, useThemeMode } from '../../hooks/useThemeMode';
 import { AiBenchmarksAndRoutingCard } from './AiBenchmarksAndRoutingCard';
 import { HardwareSetupCard } from './HardwareSetupCard';
-import { RemoteAccessCard } from './RemoteAccessCard';
-import { SkillsManagerCard } from './SkillsManagerCard';
 import { VoiceSettingsCard } from './VoiceSettingsCard';
-import { EmailNotifierCard } from './EmailNotifierCard';
 import { MiniBlobSettingsCard } from './MiniBlobSettingsCard';
 
-export type SettingsSectionId = 'general' | 'ai' | 'companion' | 'integrations';
+export type SettingsSectionId = 'general' | 'ai' | 'companion';
 
 const SETTINGS_SECTIONS: Array<{
   id: SettingsSectionId;
@@ -38,7 +33,6 @@ const SETTINGS_SECTIONS: Array<{
   { id: 'general', label: 'General', description: 'Theme, safety & shortcuts', icon: Palette },
   { id: 'ai', label: 'AI & Hardware', description: 'Models, RAM/CPU & benchmarks', icon: Cpu },
   { id: 'companion', label: 'Mini Blob & Voice', description: 'Floating orb, screen & voice', icon: Sparkles },
-  { id: 'integrations', label: 'Integrations', description: 'Email, skills & remote access', icon: Plug },
 ];
 
 interface SettingsViewProps {
@@ -139,7 +133,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { title: 'Antigravity & OS Priority Preservation (>2.0 GB RAM Buffer)', status: 'Active', enforced: true },
     { title: 'Single Chat Model Residence Only (Never Multiple Loaded)', status: 'Enforced', enforced: true },
     { title: 'Phi-4-mini Restricted Explicit Confirmation Required', status: 'Enforced', enforced: true },
-    { title: 'Isolated On-Demand Memory Embeddings (Nomic)', status: 'Active', enforced: true },
     { title: 'No Automatic Startup with Windows', status: 'Compliant', enforced: true },
     { title: 'No Silent Background Services or Scheduled Tasks', status: 'Compliant', enforced: true },
     { title: 'No Model Preloading on App Launch', status: 'Compliant', enforced: true },
@@ -269,7 +262,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <h2 className="text-sm font-semibold text-spatial-ink">Additional Workspace Tools</h2>
                     <p className="text-[11.5px] text-spatial-muted mt-0.5">
-                      Access Action audit logs, saved Memory &amp; Reminders, or Permissioned Research when needed.
+                      Access Action audit logs or Permissioned Research when needed.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -280,14 +273,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     >
                       <Zap className="w-3.5 h-3.5 text-spatial-teal" />
                       <span>Action Log</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenTab('memory')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full vision-field hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-xs font-medium text-spatial-ink"
-                    >
-                      <Database className="w-3.5 h-3.5 text-spatial-teal" />
-                      <span>Memory &amp; Notes</span>
                     </button>
                     <button
                       type="button"
@@ -556,19 +541,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {/* Phase 3 Voice Intelligence (Push-to-Talk & Local TTS) */}
               <VoiceSettingsCard />
-            </>
-          )}
-
-          {activeSection === 'integrations' && (
-            <>
-              {/* Batch 11: Read-Only Local Email Notifier */}
-              <EmailNotifierCard />
-
-              {/* Batch 9: Declarative Skills & Manifest Registry */}
-              <SkillsManagerCard />
-
-              {/* Batch 10: Optional Tailscale-Only Remote Access */}
-              <RemoteAccessCard />
             </>
           )}
         </div>

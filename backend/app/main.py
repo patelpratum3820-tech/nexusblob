@@ -18,20 +18,19 @@ from app.services.voice import VoiceService
 from app.api.system import router as system_router
 from app.api.resources import router as resources_router
 from app.api.discovery import router as discovery_router
-from app.api.memory import router as memory_router
 from app.api.projects import router as projects_router
 from app.api.ai_provider import router as ai_router, shutdown_vision_task_manager
 from app.api.conversations import router as conversations_router
-from app.api.notes import router as notes_router
 from app.api.workspace_files import router as workspace_router
 from app.api.research import router as research_router
 from app.api.actions import router as actions_router
 from app.api.free_apis import router as free_apis_router
 from app.api.voice import router as voice_router
 from app.api.files import router as files_router
-from app.api.skills import router as skills_router
-from app.api.remote import router as remote_router
-from app.api.email_notifier import router as email_router
+from app.api.browser import router as browser_router
+from app.api.orchestrator import router as orchestrator_router
+from app.api.observe import router as observe_router
+from app.services.browser_agent import stop_owned_browser
 
 
 @asynccontextmanager
@@ -49,6 +48,7 @@ async def lifespan(app: FastAPI):
     # Graceful shutdown: stop accepting vision ops, await cleanly without deleting unresolved DB markers
     await shutdown_vision_task_manager()
     VoiceService.get_instance().shutdown()
+    stop_owned_browser()
     await res_mgr.stop_background_monitoring()
     await ai_factory.embedded_provider.shutdown()
 
@@ -74,20 +74,18 @@ app.add_middleware(HostValidationMiddleware)
 app.include_router(system_router)
 app.include_router(resources_router)
 app.include_router(discovery_router)
-app.include_router(memory_router)
 app.include_router(projects_router)
 app.include_router(ai_router)
 app.include_router(conversations_router)
-app.include_router(notes_router)
 app.include_router(workspace_router)
 app.include_router(research_router)
 app.include_router(actions_router)
 app.include_router(free_apis_router)
 app.include_router(voice_router)
 app.include_router(files_router)
-app.include_router(skills_router)
-app.include_router(remote_router)
-app.include_router(email_router)
+app.include_router(browser_router)
+app.include_router(orchestrator_router)
+app.include_router(observe_router)
 
 
 @app.get("/")

@@ -57,13 +57,12 @@ test('Standalone Mini Mode companion.html includes GPU-only motion states and re
   );
 });
 
-test('ActionLogView renders audit header, MemoryManager, ProjectList, Header, and SettingsView cleanly', async () => {
+test('ActionLogView renders audit header, ProjectList, Header, and SettingsView cleanly', async () => {
   globalThis.window = {
     location: { hash: '' },
     nexusAPI: { companion: { onStateChange: () => () => {} } },
   };
   const { ActionLogView } = await importTsxModule('src/components/actions/ActionLogView.tsx');
-  const { MemoryManager } = await importTsxModule('src/components/memory/MemoryManager.tsx');
   const { ProjectList } = await importTsxModule('src/components/projects/ProjectList.tsx');
   const { Header } = await importTsxModule('src/components/layout/Header.tsx');
 
@@ -74,11 +73,6 @@ test('ActionLogView renders audit header, MemoryManager, ProjectList, Header, an
   assert.ok(actionHtml.includes('Prompt-Injection Guarded'), 'ActionLogView should display safety guarantee');
   assert.ok(actionHtml.includes('File Organization Batches (24h Verified Undo)'), 'ActionLogView should display 24h Undo card');
   assert.ok(actionHtml.includes('Scoped Desktop Windows'), 'ActionLogView should display Phase 4B UIA panel');
-
-  const memoryHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(MemoryManager, {}));
-  assert.ok(memoryHtml.includes('What I Learned'), 'MemoryManager should render What I Learned tab');
-  assert.ok(memoryHtml.includes('Hybrid ON'), 'MemoryManager should advertise hybrid search toggle');
-  assert.ok(memoryHtml.includes('Sync Vectors'), 'MemoryManager should include explicit vector sync control');
 
   const projectHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(ProjectList, { onSelectProject: () => {}, onStartDiscovery: () => {} })
@@ -146,7 +140,7 @@ test('ActionLogView renders audit header, MemoryManager, ProjectList, Header, an
   assert.ok(settingsGeneralHtml.includes('General'), 'SettingsView should render General tab');
   assert.ok(settingsGeneralHtml.includes('AI &amp; Hardware'), 'SettingsView should render AI & Hardware tab');
   assert.ok(settingsGeneralHtml.includes('Mini Blob &amp; Voice'), 'SettingsView should render Mini Blob & Voice tab');
-  assert.ok(settingsGeneralHtml.includes('Integrations'), 'SettingsView should render Integrations tab');
+  assert.equal(settingsGeneralHtml.includes('Integrations'), false, 'SettingsView should not render removed Integrations tab');
   assert.ok(settingsGeneralHtml.includes('Exit NexusBlob Fully'), 'SettingsView should brand Exit button as NexusBlob');
   assert.ok(settingsGeneralHtml.includes('Appearance &amp; Spatial Theme'), 'General tab should render theme card');
 
@@ -197,11 +191,6 @@ test('api.ts attaches X-NEXUS-Token and enforces user_typed / shutdown headers',
   assert.equal(calls[2].url, 'http://127.0.0.1:8765/api/system/self-query');
   assert.equal(calls[2].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
   assert.deepEqual(JSON.parse(calls[2].init.body), { message: 'how much RAM is free?', input_source: 'user_typed' });
-
-  await api.email.syncNow(10);
-  assert.equal(calls[3].url, 'http://127.0.0.1:8765/api/email/sync');
-  assert.equal(calls[3].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
-  assert.deepEqual(JSON.parse(calls[3].init.body), { max_messages: 10, input_source: 'user_typed' });
 });
 
 test('SettingsView derives hardware-scaled RAM presets without exceeding host RAM', async () => {
@@ -258,21 +247,6 @@ test('SettingsView derives hardware-scaled RAM presets without exceeding host RA
   assert.ok(settingsCompanionHtml.includes('Camera Access'));
   assert.ok(settingsCompanionHtml.includes('Disabled'));
   assert.ok(settingsCompanionHtml.includes('Screen capture and camera access are not enabled yet'));
-
-  const settingsIntegrationsHtml = ReactDOMServer.renderToStaticMarkup(
-    React.createElement(SettingsView, {
-      metrics: base16Metrics,
-      onExitApp: () => {},
-      initialSection: 'integrations',
-    })
-  );
-  assert.ok(settingsIntegrationsHtml.includes('Declarative Skills &amp; Versioned Manifests'));
-  assert.ok(settingsIntegrationsHtml.includes('Arbitrary Code Plugins Locked'));
-  assert.ok(settingsIntegrationsHtml.includes('Optional Remote Access (Tailscale Only · OFF by Default)'));
-  assert.ok(settingsIntegrationsHtml.includes('Disable Remote Access Now'));
-  assert.ok(settingsIntegrationsHtml.includes('Read-Only Email Notifier'));
-  assert.ok(settingsIntegrationsHtml.includes('Windows Credential Manager'));
-  assert.ok(settingsIntegrationsHtml.includes('How Email Notifier Works &amp; 3-Step Setup'));
 
   const cssSource = fs.readFileSync(path.join(frontendRoot, 'src', 'styles', 'index.css'), 'utf8');
   assert.ok(cssSource.includes('html.dark select option'));
@@ -411,8 +385,9 @@ test('ToastStack, WAV encoder, VoiceSettingsCard, SourceCardsList, and motion CS
     })
   );
   assert.ok(todayHtml.includes('NexusBlob Privacy Core'), 'TodayDashboard renders real NexusBlob privacy panel');
-  assert.ok(todayHtml.includes('Tasks &amp; Reminders'), 'TodayDashboard renders real Notes/Reminders card');
-  assert.equal(todayHtml.includes('14 mails'), false, 'TodayDashboard must never contain fabricated email counts');
+  assert.ok(todayHtml.includes('Approved Routines'), 'TodayDashboard renders Approved Routines card');
+  assert.equal(todayHtml.includes('Tasks &amp; Reminders'), false, 'TodayDashboard must not render removed Notes/Reminders card');
+  assert.equal(todayHtml.includes('Email Notifier'), false, 'TodayDashboard must not render removed Email Notifier section');
 
   const { VoiceStudioView } = await importTsxModule('src/components/voice/VoiceStudioView.tsx');
   const voiceStudioHtml = ReactDOMServer.renderToStaticMarkup(

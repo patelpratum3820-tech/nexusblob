@@ -18,6 +18,10 @@ use axum::{
     Json, Router,
 };
 use hyper_util::rt::TokioIo;
+use nexus_computer::{
+    BoundTargetWindow, ControlledInputEngine, EmergencyStop, InputCommand, InputRejected,
+    InputSource, UnfamiliarAppSessionGate, WindowSnapshot,
+};
 use nexus_core::security::{
     allowed_hosts, constant_time_token_eq, generate_ephemeral_token, is_host_allowed,
     is_public_get_path, is_valid_shutdown_confirmation, ALLOWED_CORS_ORIGINS,
@@ -26,9 +30,36 @@ use nexus_resource::ResourceMetrics;
 use nexus_workspace::{route_self_query, SelfQueryResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tower_http::cors::CorsLayer;
+
+pub struct ComputerControlState {
+    pub enabled: AtomicBool,
+    pub emergency_stop: EmergencyStop,
+    pub session_gate: UnfamiliarAppSessionGate,
+    pub screen_width: i32,
+    pub screen_height: i32,
+    pub engine: ControlledInputEngine,
+}
+
+impl Default for ComputerControlState {
+    fn default() -> Self {
+        #[cfg(windows)]
+        let (w, h) = nexus_computer::primary_screen_size();
+        #[cfg(not(windows))]
+        let (w, h) = (1920, 1080);
+        Self {
+            enabled: AtomicBool::new(false),
+            emergency_stop: EmergencyStop::new(),
+            session_gate: UnfamiliarAppSessionGate::new(),
+            screen_width: w,
+            screen_height: h,
+            engine: ControlledInputEngine::new(w, h),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -36,6 +67,7 @@ pub struct AppState {
     pub allowed_hosts: Arc<HashSet<String>>,
     pub shutdown_signal: Arc<Notify>,
     pub sidecar_addr: Option<Arc<String>>,
+    pub computer: Arc<ComputerControlState>,
 }
 
 impl AppState {
@@ -62,6 +94,7 @@ impl AppState {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .map(Arc::new),
+            computer: Arc::new(ComputerControlState::default()),
         }
     }
 }
@@ -256,6 +289,222 @@ async fn proxy_to_sidecar(State(state): State<AppState>, mut req: Request) -> Re
     }
 }
 
+#[derive(Serialize)]
+struct ComputerStatusResponse {
+    enabled: bool,
+    emergency_stopped: bool,
+    screen_width: i32,
+    screen_height: i32,
+    foreground_window: Option<WindowSnapshot>,
+    backend: &'static str,
+}
+
+#[derive(Deserialize)]
+struct ComputerEnableRequest {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+struct ComputerActRequest {
+    command: InputCommand,
+    #[serde(default = "default_user_typed")]
+    input_source: InputSource,
+    #[serde(default)]
+    explicit_confirm: bool,
+    #[serde(default = "default_true")]
+    allow_unfamiliar_app: bool,
+    #[serde(default)]
+    idempotency_key: String,
+}
+
+fn default_user_typed() -> InputSource {
+    InputSource::UserTyped
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn computer_status_payload(state: &AppState) -> ComputerStatusResponse {
+    #[cfg(windows)]
+    let foreground_window = nexus_computer::capture_foreground_window().ok();
+    #[cfg(not(windows))]
+    let foreground_window = None;
+
+    ComputerStatusResponse {
+        enabled: state.computer.enabled.load(Ordering::SeqCst),
+        emergency_stopped: state.computer.emergency_stop.is_stopped(),
+        screen_width: state.computer.screen_width,
+        screen_height: state.computer.screen_height,
+        foreground_window,
+        backend: if cfg!(windows) { "win32_sendinput" } else { "unsupported" },
+    }
+}
+
+async fn computer_status(State(state): State<AppState>) -> Json<ComputerStatusResponse> {
+    Json(computer_status_payload(&state))
+}
+
+async fn computer_enable(
+    State(state): State<AppState>,
+    Json(req): Json<ComputerEnableRequest>,
+) -> Json<ComputerStatusResponse> {
+    state.computer.enabled.store(req.enabled, Ordering::SeqCst);
+    Json(computer_status_payload(&state))
+}
+
+async fn computer_emergency_stop(State(state): State<AppState>) -> Json<ComputerStatusResponse> {
+    state.computer.emergency_stop.trigger();
+    state.computer.enabled.store(false, Ordering::SeqCst);
+    Json(computer_status_payload(&state))
+}
+
+async fn computer_reset_stop(State(state): State<AppState>) -> Json<ComputerStatusResponse> {
+    state.computer.emergency_stop.reset();
+    Json(computer_status_payload(&state))
+}
+
+async fn computer_act(
+    State(state): State<AppState>,
+    Json(req): Json<ComputerActRequest>,
+) -> Response {
+    if req.input_source == InputSource::UntrustedContent {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Prompt-injection guard: untrusted content cannot trigger mouse/keyboard input."
+            })),
+        )
+            .into_response();
+    }
+
+    if state.computer.emergency_stop.is_stopped() {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Emergency Stop is active. Reset it before sending mouse/keyboard input."
+            })),
+        )
+            .into_response();
+    }
+
+    if !state.computer.enabled.load(Ordering::SeqCst) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Mouse & keyboard control is disabled. Turn it ON in Actions & Routines first."
+            })),
+        )
+            .into_response();
+    }
+
+    #[cfg(not(windows))]
+    {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Live Win32 SendInput is only available on Windows."
+            })),
+        )
+            .into_response();
+    }
+
+    #[cfg(windows)]
+    {
+        let unlocked = nexus_computer::is_desktop_unlocked();
+        let live_window = match nexus_computer::capture_foreground_window() {
+            Ok(win) => win,
+            Err(err) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "ok": false, "error": err })),
+                )
+                    .into_response();
+            }
+        };
+
+        if req.allow_unfamiliar_app && !live_window.blocked {
+            state.computer.session_gate.approve_for_session(&live_window.exe_name);
+        }
+
+        let bound = BoundTargetWindow {
+            expected_hwnd: live_window.hwnd,
+            expected_pid: live_window.pid,
+            expected_exe: live_window.exe_name.clone(),
+            is_builtin_allowlisted: false,
+        };
+
+        let backend = nexus_computer::Win32InputBackend::new();
+        match state.computer.engine.validate_and_dispatch(
+            &backend,
+            &req.command,
+            &bound,
+            &live_window,
+            &state.computer.emergency_stop,
+            &state.computer.session_gate,
+            unlocked,
+            req.explicit_confirm,
+            &req.idempotency_key,
+        ) {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "target_window": live_window.title,
+                    "target_exe": live_window.exe_name,
+                })),
+            )
+                .into_response(),
+            Err(reason) => {
+                let (status, msg) = match reason {
+                    InputRejected::EmergencyStopped => (
+                        StatusCode::CONFLICT,
+                        "Emergency Stop is active.".to_string(),
+                    ),
+                    InputRejected::SessionLocked => (
+                        StatusCode::LOCKED,
+                        "Windows desktop session is locked.".to_string(),
+                    ),
+                    InputRejected::WindowReboundOrClosed => (
+                        StatusCode::CONFLICT,
+                        "Target window changed before input could be dispatched.".to_string(),
+                    ),
+                    InputRejected::SystemProcessBlocked(exe) => (
+                        StatusCode::FORBIDDEN,
+                        format!("Protected system process blocked: {exe}"),
+                    ),
+                    InputRejected::UnfamiliarAppNotOptedIn(exe) => (
+                        StatusCode::FORBIDDEN,
+                        format!("App '{exe}' is not opted in for this session."),
+                    ),
+                    InputRejected::DangerousHotkeyRequiresConfirm(hk) => (
+                        StatusCode::FORBIDDEN,
+                        format!("Dangerous hotkey '{hk}' requires explicit confirmation."),
+                    ),
+                    InputRejected::OutOfBounds { x, y } => (
+                        StatusCode::BAD_REQUEST,
+                        format!("Coordinates ({x}, {y}) are outside the primary screen."),
+                    ),
+                    InputRejected::DuplicateIdempotencyKey(k) => (
+                        StatusCode::CONFLICT,
+                        format!("Duplicate idempotency key rejected: {k}"),
+                    ),
+                    InputRejected::BackendError(e) => (StatusCode::INTERNAL_SERVER_ERROR, e),
+                };
+                (
+                    status,
+                    Json(serde_json::json!({ "ok": false, "error": msg })),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
@@ -289,6 +538,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/system/health", get(health))
         .route("/api/system/self-query", post(self_query))
         .route("/api/resources/live", get(resources_live))
+        .route("/api/computer/status", get(computer_status))
+        .route("/api/computer/enable", post(computer_enable))
+        .route("/api/computer/emergency-stop", post(computer_emergency_stop))
+        .route("/api/computer/reset-stop", post(computer_reset_stop))
+        .route("/api/computer/act", post(computer_act))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)
         .with_state(state.clone())
@@ -373,5 +627,77 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(app.oneshot(ok_req).await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn computer_act_blocks_untrusted_disabled_and_emergency_stop() {
+        let app = build_router(test_state());
+
+        let status_unauth = Request::builder()
+            .uri("/api/computer/status")
+            .header(header::HOST, "127.0.0.1:8765")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(status_unauth).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let untrusted = Request::builder()
+            .method(Method::POST)
+            .uri("/api/computer/act")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"command":{"MouseScroll":{"delta_y":-120}},"input_source":"UntrustedContent"}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(untrusted).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let disabled = Request::builder()
+            .method(Method::POST)
+            .uri("/api/computer/act")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"command":{"MouseScroll":{"delta_y":-120}},"input_source":"UserTyped"}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(disabled).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let stop_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/computer/emergency-stop")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(stop_req).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let blocked_by_stop = Request::builder()
+            .method(Method::POST)
+            .uri("/api/computer/act")
+            .header(header::HOST, "127.0.0.1:8765")
+            .header("x-nexus-token", "test-session-token-123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"command":{"MouseScroll":{"delta_y":-120}},"input_source":"UserTyped"}"#,
+            ))
+            .unwrap();
+        assert_eq!(
+            app.oneshot(blocked_by_stop).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
     }
 }

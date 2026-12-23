@@ -14,6 +14,7 @@ import {
   Tray,
 } from 'electron';
 import crypto from 'crypto';
+import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import zlib from 'zlib';
@@ -1216,6 +1217,104 @@ ipcMain.handle('dialog:import-gguf', async (event) => {
     fileName: path.basename(destPath),
     destPath,
   };
+});
+
+ipcMain.handle('system:scan-gguf-models', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC GGUF scan request');
+  }
+  const home = os.homedir();
+  const modelsDir = path.join(ROOT_DIR, 'backend', 'models');
+  const modelsDirResolved = path.resolve(modelsDir).toLowerCase();
+  const searchRoots = [
+    path.join(home, 'Downloads'),
+    path.join(home, 'Desktop'),
+    path.join(home, 'Documents'),
+    path.join(home, 'Models'),
+    path.join(home, '.lmstudio', 'models'),
+    path.join(home, '.cache', 'lm-studio'),
+    path.join(home, '.cache', 'huggingface'),
+    modelsDir,
+  ];
+  const skipDirs = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build']);
+  const results: Array<{ fileName: string; sourcePath: string; sizeGb: number; alreadyInModels: boolean }> = [];
+  const seen = new Set<string>();
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > 4 || results.length >= 50) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (results.length >= 50) break;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipDirs.has(entry.name.toLowerCase())) {
+          walk(fullPath, depth + 1);
+        }
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.gguf')) continue;
+      const key = path.resolve(fullPath).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      try {
+        const fd = fs.openSync(fullPath, 'r');
+        const hdr = Buffer.alloc(4);
+        const bytesRead = fs.readSync(fd, hdr, 0, 4, 0);
+        fs.closeSync(fd);
+        if (bytesRead < 4 || hdr.toString('ascii') !== 'GGUF') continue;
+        const stat = fs.statSync(fullPath);
+        const destCandidate = path.resolve(path.join(modelsDir, entry.name)).toLowerCase();
+        results.push({
+          fileName: entry.name,
+          sourcePath: fullPath,
+          sizeGb: Number((stat.size / (1024 ** 3)).toFixed(2)),
+          alreadyInModels: key.startsWith(modelsDirResolved) || fs.existsSync(destCandidate),
+        });
+      } catch {
+        // Skip unreadable or locked files
+      }
+    }
+  };
+
+  for (const root of searchRoots) {
+    if (fs.existsSync(root)) walk(root, 0);
+  }
+  return { modelsDir, files: results };
+});
+
+ipcMain.handle('system:copy-gguf-model', async (event, sourcePath: string) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC GGUF copy request');
+  }
+  if (typeof sourcePath !== 'string' || !sourcePath.toLowerCase().endsWith('.gguf')) {
+    return { error: 'Invalid .gguf file path.' };
+  }
+  if (!fs.existsSync(sourcePath)) {
+    return { error: 'Source .gguf file no longer exists.' };
+  }
+  const fd = fs.openSync(sourcePath, 'r');
+  try {
+    const hdr = Buffer.alloc(4);
+    const bytesRead = fs.readSync(fd, hdr, 0, 4, 0);
+    if (bytesRead < 4 || hdr.toString('ascii') !== 'GGUF') {
+      return { error: 'File is not a valid GGUF model (missing GGUF magic header).' };
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  const modelsDir = path.join(ROOT_DIR, 'backend', 'models');
+  fs.mkdirSync(modelsDir, { recursive: true });
+  const destPath = path.join(modelsDir, path.basename(sourcePath));
+  if (path.resolve(sourcePath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+    fs.copyFileSync(sourcePath, destPath);
+  }
+  return { fileName: path.basename(destPath), destPath };
 });
 
 ipcMain.on('app:exit', async (event) => {

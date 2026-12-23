@@ -1468,5 +1468,106 @@ export const api = {
       if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
       return data;
     }
-  }
+  },
+  computer: {
+    status: async (): Promise<{
+      enabled: boolean;
+      emergency_stopped: boolean;
+      screen_width: number;
+      screen_height: number;
+      foreground_window: { hwnd: number; pid: number; title: string; exe_name: string; blocked: boolean } | null;
+      backend: string;
+    }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/computer/status`, { headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    setEnabled: async (enabled: boolean) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/computer/enable`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    emergencyStop: async () => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/computer/emergency-stop`, { method: 'POST', headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    resetStop: async () => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/computer/reset-stop`, { method: 'POST', headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    act: async (
+      command:
+        | { MouseMove: { x: number; y: number } }
+        | { MouseClick: { x: number; y: number; button: 'Left' | 'Right' | 'Middle' } }
+        | { MouseDoubleClick: { x: number; y: number } }
+        | { MouseScroll: { delta_y: number } }
+        | { TypeText: { text: string } }
+        | { Hotkey: { keys: string[] } },
+      opts?: { explicitConfirm?: boolean; allowUnfamiliarApp?: boolean; idempotencyKey?: string }
+    ): Promise<{ ok: boolean; target_window?: string; target_exe?: string; error?: string }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/computer/act`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          command,
+          input_source: 'UserTyped',
+          explicit_confirm: Boolean(opts?.explicitConfirm),
+          allow_unfamiliar_app: opts?.allowUnfamiliarApp ?? true,
+          idempotency_key: opts?.idempotencyKey ?? '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+  },
+  orchestrator: {
+    run: async (
+      message: string,
+      opts?: { inputSource?: 'user_typed'; startUrl?: string; maxBrowserSteps?: number }
+    ): Promise<{
+      handled: boolean;
+      layer: 'gateway_blocked' | 'desktop_input' | 'browser_cdp' | 'fast_router' | 'chat';
+      ok: boolean;
+      mode?: string;
+      reply: string;
+      plan_id?: string;
+      needs_confirmation: boolean;
+      computer_command?: any;
+      final_url?: string;
+      final_title?: string;
+      steps: Array<{ layer: string; action: string; target: string; verified: boolean; detail: string }>;
+      raw?: Level2RouteResponse;
+    }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/orchestrator/run`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          message,
+          input_source: opts?.inputSource ?? 'user_typed',
+          start_url: opts?.startUrl ?? null,
+          max_browser_steps: opts?.maxBrowserSteps ?? 6,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+  },
 };
