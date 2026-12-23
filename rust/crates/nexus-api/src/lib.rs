@@ -8,6 +8,8 @@
 //! - `GET /api/system/health`
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
+pub mod orchestrator;
+
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -505,6 +507,45 @@ async fn computer_act(
     }
 }
 
+async fn orchestrator_run(
+    State(state): State<AppState>,
+    Json(req): Json<orchestrator::OrchestratorRequest>,
+) -> Response {
+    let rust_res = orchestrator::run_rust_orchestrator(&req, true);
+    if rust_res.handled {
+        return (StatusCode::OK, Json(rust_res)).into_response();
+    }
+    // Forward unmigrated commands (e.g., OCR click, 3B CDP browser goals) to sidecar if configured.
+    if let Some(sidecar_addr) = state.sidecar_addr.as_deref() {
+        if let Ok(stream) = tokio::net::TcpStream::connect(sidecar_addr).await {
+            let io = TokioIo::new(stream);
+            if let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake(io).await {
+                tokio::spawn(async move {
+                    let _ = conn.await;
+                });
+                let body_bytes = serde_json::json!({
+                    "message": req.message,
+                    "input_source": req.input_source,
+                })
+                .to_string();
+                let builder = Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/orchestrator/run")
+                    .header(header::HOST, sidecar_addr)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-nexus-token", state.expected_token.as_str());
+                if let Ok(proxied_req) = builder.body(Body::from(body_bytes)) {
+                    if let Ok(resp) = sender.send_request(proxied_req).await {
+                        let (parts, body) = resp.into_parts();
+                        return Response::from_parts(parts, Body::new(body));
+                    }
+                }
+            }
+        }
+    }
+    (StatusCode::OK, Json(rust_res)).into_response()
+}
+
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
@@ -543,6 +584,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/computer/emergency-stop", post(computer_emergency_stop))
         .route("/api/computer/reset-stop", post(computer_reset_stop))
         .route("/api/computer/act", post(computer_act))
+        .route("/api/orchestrator/run", post(orchestrator_run))
         .route("/api/system/shutdown", post(shutdown))
         .fallback(proxy_to_sidecar)
         .with_state(state.clone())

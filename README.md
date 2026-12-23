@@ -10,11 +10,11 @@
 
 **Local-First AI Desktop Workspace with Safe PC Actions & Real-Time Hardware Guardrails**
 
-[![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20(:8765)-green.svg)](https://fastapi.tiangolo.com/)
+[![Rust: Axum (:8765)](https://img.shields.io/badge/Backend-Rust%20Axum%20(:8765)-orange.svg)](rust/)
+[![Migration: Sidecar Active](https://img.shields.io/badge/Sidecar-Python%20Migrating-yellow.svg)](backend/)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB.svg)](https://react.dev/)
-[![Tests: 249 Backend · 5 Frontend · 5 Desktop](https://img.shields.io/badge/Tests-259%20Passing-brightgreen.svg)](docs/TESTING.md)
+[![Tests: Rust 49 + TS/Py](https://img.shields.io/badge/Tests-Passing-brightgreen.svg)](docs/TESTING.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 <br/>
