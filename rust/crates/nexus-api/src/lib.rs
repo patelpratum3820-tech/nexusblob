@@ -17,6 +17,7 @@ pub mod cdp_client;
 pub mod conversations;
 pub mod experience_store;
 pub mod inference_runtime;
+pub mod learning_lab;
 pub mod llama_client;
 pub mod memory_retrieval;
 pub mod ocr_win;
@@ -128,6 +129,8 @@ pub struct AppState {
     pub model_manager: inference_runtime::ModelManager,
     /// Persistent experience-based learning, mistakes, feedback & task timelines.
     pub experiences: experience_store::SharedExperienceStore,
+    /// App-owned local data directory for safe exports (e.g. Learning Lab JSONL).
+    pub data_dir: std::path::PathBuf,
 }
 
 impl AppState {
@@ -188,10 +191,16 @@ impl AppState {
                 experience_store::ExperienceStore::open_in_memory()
                     .expect("Failed to open experience store"),
             ),
+            data_dir: std::path::PathBuf::from("backend/data"),
         }
     }
 
     pub fn with_workflow_db(mut self, path: &std::path::Path) -> Self {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                self.data_dir = parent.to_path_buf();
+            }
+        }
         if let Ok(store) = workflows::WorkflowStore::open_file(path) {
             let _ = store.reconcile_interrupted_runs();
             self.workflows = Arc::new(store);
@@ -4934,6 +4943,51 @@ async fn skill_search_and_select_handler(
         .into_response()
 }
 
+#[derive(Deserialize)]
+struct LearningLabExportRequest {
+    #[serde(default)]
+    user_consent: bool,
+}
+
+async fn learning_lab_report_handler(State(state): State<AppState>) -> Response {
+    let experiences = match state.experiences.list_experiences(100) {
+        Ok(v) => v,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+    let feedback = state.experiences.list_feedback_all(500).unwrap_or_default();
+    let built = learning_lab::build_learning_dataset(&experiences, &feedback);
+    (StatusCode::OK, Json(built.report)).into_response()
+}
+
+async fn learning_lab_export_handler(
+    State(state): State<AppState>,
+    Json(req): Json<LearningLabExportRequest>,
+) -> Response {
+    if !req.user_consent {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Explicit user consent (user_consent: true) is required before exporting learning data."
+            })),
+        )
+            .into_response();
+    }
+    let experiences = match state.experiences.list_experiences(100) {
+        Ok(v) => v,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+    let feedback = state.experiences.list_feedback_all(500).unwrap_or_default();
+    let built = learning_lab::build_learning_dataset(&experiences, &feedback);
+    match learning_lab::export_jsonl_to_dir(&state.data_dir, &built) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
 async fn experience_list_handler(
     State(state): State<AppState>,
     Query(q): Query<ExperienceListQuery>,
@@ -5354,6 +5408,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/cdp/tabs/activate", post(cdp_activate_tab_handler))
         .route("/api/skills/profiles", get(skill_profiles_handler))
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
+        .route("/api/learning-lab/report", get(learning_lab_report_handler))
+        .route("/api/learning-lab/export", post(learning_lab_export_handler))
         .route("/api/experience/tasks", get(experience_list_handler))
         .route("/api/experience/search", get(experience_search_handler))
         .route("/api/experience/feedback", post(experience_feedback_handler))

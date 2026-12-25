@@ -451,6 +451,35 @@ impl ExperienceStore {
         tx.commit().map_err(|e| format!("Transaction commit failed: {e}"))
     }
 
+    /// Read-only list of recent user feedback entries for local Learning Lab pairing.
+    pub fn list_feedback_all(&self, limit: usize) -> Result<Vec<UserFeedbackRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let lim = limit.clamp(1, 500) as i64;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, task_id, step_id, message, category, created_at
+                 FROM user_feedback
+                 ORDER BY id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| format!("Query feedback failed: {e}"))?;
+        let out = stmt
+            .query_map([lim], |r| {
+                Ok(UserFeedbackRecord {
+                    id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    step_id: r.get(2)?,
+                    message: r.get(3)?,
+                    category: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| format!("Map feedback failed: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Read feedback failed: {e}"))?;
+        Ok(out)
+    }
+
     pub fn list_experiences(&self, limit: usize) -> Result<Vec<TaskExperienceRecord>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
         let lim = limit.clamp(1, 100) as i64;
