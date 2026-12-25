@@ -4951,6 +4951,30 @@ struct LearningLabExportRequest {
     user_consent: bool,
 }
 
+#[derive(Deserialize)]
+struct EvalLiveQuery {
+    model: Option<String>,
+}
+
+async fn planner_eval_live_handler(Query(q): Query<EvalLiveQuery>) -> Response {
+    match eval_benchmark::run_live_ollama_baseline_vs_rag(
+        ollama_client::DEFAULT_OLLAMA_ADDR,
+        q.model.as_deref(),
+    )
+    .await
+    {
+        Ok(rep) => (StatusCode::OK, Json(rep)).into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "runner_mode": "live_ollama",
+                "error": e
+            })),
+        )
+            .into_response(),
+    }
+}
+
 async fn planner_eval_baseline_handler() -> Json<eval_benchmark::BenchmarkComparisonReport> {
     Json(eval_benchmark::run_deterministic_baseline_vs_rag())
 }
@@ -5246,11 +5270,15 @@ async fn planner_propose_handler(
     );
     let mem_block = mem.format_prompt_context();
     let allowed = adaptive_planner::ALLOWED_PLAN_ACTIONS.join(", ");
-    let mut sys = format!(
-        "You are a desktop task planner. Output ONLY a single JSON object matching:\n\
-         {{\"intent\":\"...\",\"application\":\"...\",\"steps\":[{{\"action\":\"...\",\"target\":\"...\",\"precondition\":\"...\",\"postcondition\":\"...\"}}]}}\n\
-         Allowed actions ONLY: {allowed}.\n\
-         Never output shell commands, scripts, or markdown fences."
+    let rag_bundle = rag_planner::build_context_bundle(&state.experiences, &req.goal, None);
+    let mut sys = rag_planner::build_planning_system_prompt(
+        &format!(
+            "You are a desktop task planner. Output ONLY a single JSON object matching:\n\
+             {{\"intent\":\"...\",\"application\":\"...\",\"steps\":[{{\"action\":\"...\",\"target\":\"...\",\"precondition\":\"...\",\"postcondition\":\"...\"}}]}}\n\
+             Allowed actions ONLY: {allowed}.\n\
+             Never output shell commands, scripts, or markdown fences."
+        ),
+        &rag_bundle,
     );
     if !mem_block.is_empty() {
         sys.push_str("\n\n");
@@ -5415,6 +5443,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/skills/profiles", get(skill_profiles_handler))
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
         .route("/api/planner/eval-baseline", get(planner_eval_baseline_handler))
+        .route("/api/planner/eval-live", get(planner_eval_live_handler))
         .route("/api/learning-lab/report", get(learning_lab_report_handler))
         .route("/api/learning-lab/export", post(learning_lab_export_handler))
         .route("/api/experience/tasks", get(experience_list_handler))

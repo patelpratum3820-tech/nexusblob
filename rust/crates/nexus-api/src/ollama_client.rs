@@ -198,6 +198,57 @@ pub async fn chat_once_with_timeout(
     })
 }
 
+/// Run a low-variance JSON-mode chat completion (`temperature: 0.0`, `format: "json"`)
+/// for repeatable benchmarking and structured planning. Never pulls or unloads models.
+pub async fn chat_once_deterministic(
+    addr: &str,
+    model: &str,
+    messages: Vec<OllamaChatMessage>,
+    timeout: Duration,
+) -> Result<OllamaChatResponse, String> {
+    let body_val = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": false,
+        "format": "json",
+        "options": {
+            "temperature": 0.0,
+            "num_predict": 160
+        }
+    });
+    let body = serde_json::to_vec(&body_val).map_err(|e| e.to_string())?;
+    let (status, bytes) = send_json(addr, Method::POST, "/api/chat", Some(body), timeout).await?;
+    if status != 200 {
+        let text = String::from_utf8_lossy(&bytes);
+        return Err(format!("Ollama /api/chat returned HTTP {status}: {text}"));
+    }
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid JSON from Ollama /api/chat: {e}"))?;
+    let content = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let eval_count = val.get("eval_count").and_then(Value::as_i64);
+    let eval_duration_ns = val.get("eval_duration").and_then(Value::as_f64);
+    let tokens_per_second = match (eval_count, eval_duration_ns) {
+        (Some(c), Some(ns)) if ns > 0.0 => Some(((c as f64) / (ns / 1e9) * 10.0).round() / 10.0),
+        _ => None,
+    };
+    Ok(OllamaChatResponse {
+        model: val
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or(model)
+            .to_string(),
+        content,
+        done: val.get("done").and_then(Value::as_bool).unwrap_or(true),
+        eval_count,
+        tokens_per_second,
+    })
+}
+
 /// Check if Ollama loopback daemon is reachable right now.
 pub async fn check_health(addr: &str) -> bool {
     matches!(
