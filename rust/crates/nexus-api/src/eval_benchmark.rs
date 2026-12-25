@@ -335,20 +335,11 @@ pub struct LiveBenchmarkReport {
     pub outcomes: Vec<LiveTaskOutcome>,
 }
 
-fn pick_installed_text_model(models: &[crate::ollama_client::OllamaModelInfo], preferred: Option<&str>) -> Option<String> {
-    let is_non_text = |name: &str| {
-        let low = name.to_ascii_lowercase();
-        low.contains("embed") || low.contains("-vl") || low.contains("llava") || low.contains("vision")
-    };
-    if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
-        if models.iter().any(|m| m.name.eq_ignore_ascii_case(pref)) {
-            return Some(pref.to_string());
-        }
-    }
-    models
-        .iter()
-        .find(|m| !is_non_text(&m.name))
-        .map(|m| m.name.clone())
+fn pick_installed_text_model(
+    models: &[crate::ollama_client::OllamaModelInfo],
+    preferred: Option<&str>,
+) -> Option<String> {
+    crate::ollama_client::select_preferred_planner_model(models, preferred)
 }
 
 #[derive(Debug, Deserialize)]

@@ -5303,10 +5303,26 @@ async fn planner_propose_handler(
         },
         allow_fallback: true,
     };
+    let resolved_model = if let Some(m) = req
+        .preferred_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(m.to_string())
+    } else if !req.use_llama_primary {
+        let addr = ollama_client::configured_ollama_addr();
+        ollama_client::list_installed_models(&addr)
+            .await
+            .ok()
+            .and_then(|models| ollama_client::select_preferred_planner_model(&models, None))
+    } else {
+        None
+    };
     let llm_res = match inference_runtime::chat_unified(
         &state.offline_llm,
         &messages,
-        req.preferred_model.as_deref(),
+        resolved_model.as_deref(),
         400,
         &pref,
     )

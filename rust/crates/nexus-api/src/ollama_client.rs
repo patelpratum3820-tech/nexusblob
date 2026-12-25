@@ -13,6 +13,39 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 
 pub const DEFAULT_OLLAMA_ADDR: &str = "127.0.0.1:11434";
+/// Preferred default local model for structured action planning when installed.
+pub const DEFAULT_PLANNER_MODEL: &str = "qwen3:4b";
+
+/// Select the best installed non-vision, non-embedding text model for planning.
+/// Order: explicit `override_model` (if installed) -> `DEFAULT_PLANNER_MODEL` (`qwen3:4b`,
+/// if installed) -> first installed text model. Never triggers downloads.
+pub fn select_preferred_planner_model(
+    models: &[OllamaModelInfo],
+    override_model: Option<&str>,
+) -> Option<String> {
+    let is_non_text = |name: &str| {
+        let low = name.to_ascii_lowercase();
+        low.contains("embed")
+            || low.contains("-vl")
+            || low.contains("llava")
+            || low.contains("vision")
+    };
+    if let Some(pref) = override_model.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = models.iter().find(|m| m.name.eq_ignore_ascii_case(pref)) {
+            return Some(found.name.clone());
+        }
+    }
+    if let Some(default_found) = models
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(DEFAULT_PLANNER_MODEL))
+    {
+        return Some(default_found.name.clone());
+    }
+    models
+        .iter()
+        .find(|m| !is_non_text(&m.name))
+        .map(|m| m.name.clone())
+}
 
 pub fn configured_ollama_addr() -> String {
     std::env::var("OLLAMA_HOST")
@@ -210,6 +243,7 @@ pub async fn chat_once_deterministic(
         "model": model,
         "messages": messages,
         "stream": false,
+        "think": false,
         "format": "json",
         "options": {
             "temperature": 0.0,
@@ -362,5 +396,42 @@ mod tests {
     async fn unreachable_port_returns_clean_error() {
         let res = list_installed_models("127.0.0.1:1").await;
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn select_preferred_planner_model_prefers_override_then_qwen3_4b_then_text_fallback() {
+        let m = |name: &str| OllamaModelInfo {
+            name: name.to_string(),
+            size_bytes: 0,
+            parameter_size: None,
+            family: None,
+        };
+        let models = vec![
+            m("nomic-embed-text:latest"),
+            m("qwen3-vl:2b"),
+            m("gemma3:1b"),
+            m("qwen3:4b"),
+        ];
+        // Explicit override wins when installed.
+        assert_eq!(
+            select_preferred_planner_model(&models, Some("gemma3:1b")).as_deref(),
+            Some("gemma3:1b")
+        );
+        // Without override, prefers qwen3:4b when installed.
+        assert_eq!(
+            select_preferred_planner_model(&models, None).as_deref(),
+            Some("qwen3:4b")
+        );
+        // Missing override falls back to qwen3:4b when installed.
+        assert_eq!(
+            select_preferred_planner_model(&models, Some("missing:model")).as_deref(),
+            Some("qwen3:4b")
+        );
+        // When qwen3:4b is not installed, falls back gracefully to first non-vision text model.
+        let without_4b = vec![m("nomic-embed-text:latest"), m("qwen3-vl:2b"), m("gemma3:1b")];
+        assert_eq!(
+            select_preferred_planner_model(&without_4b, None).as_deref(),
+            Some("gemma3:1b")
+        );
     }
 }
