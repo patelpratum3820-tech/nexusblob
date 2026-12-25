@@ -14,6 +14,10 @@
 //! - Never stores or replays blind raw coordinates as permanent workflow identities.
 //! - Emergency stop is checked before every step.
 
+pub use crate::app_profiles::{
+    resolve_profile as profile_for_app, settings_profile, spotify_profile, youtube_profile,
+    AppCapability, AppProfile, CdpProfileConfig, ChannelKind,
+};
 use crate::safety_gateway::{evaluate_action, ActionEvaluationRequest};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -70,72 +74,6 @@ impl ElementSnapshot {
             elements,
             truncated,
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelKind {
-    UiaDesktop,
-    BrowserCdp,
-}
-
-/// Minimal declarative profile separating app hints from universal skill logic.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AppProfile {
-    pub id: String,
-    pub display_name: String,
-    pub channel: ChannelKind,
-    pub window_hints: Vec<String>,
-    pub search_hints: Vec<String>,
-    /// Always down-ranked (e.g. ads / sponsored content).
-    pub always_noise_labels: Vec<String>,
-    /// Down-ranked ONLY when the user query does NOT explicitly ask for them.
-    pub conditional_noise_labels: Vec<String>,
-}
-
-pub fn spotify_profile() -> AppProfile {
-    AppProfile {
-        id: "spotify".into(),
-        display_name: "Spotify".into(),
-        channel: ChannelKind::UiaDesktop,
-        window_hints: vec!["spotify".into()],
-        search_hints: vec!["search".into(), "what do you want to play".into()],
-        always_noise_labels: vec!["ad".into(), "sponsored".into(), "advertisement".into()],
-        conditional_noise_labels: vec!["playlist".into(), "mix".into(), "radio".into()],
-    }
-}
-
-pub fn youtube_profile() -> AppProfile {
-    AppProfile {
-        id: "youtube".into(),
-        display_name: "YouTube".into(),
-        channel: ChannelKind::BrowserCdp,
-        window_hints: vec!["youtube".into(), "chrome".into(), "edge".into()],
-        search_hints: vec!["search".into()],
-        always_noise_labels: vec!["ad".into(), "sponsored".into(), "advertisement".into()],
-        conditional_noise_labels: vec!["playlist".into(), "mix".into()],
-    }
-}
-
-pub fn settings_profile() -> AppProfile {
-    AppProfile {
-        id: "settings".into(),
-        display_name: "Windows Settings".into(),
-        channel: ChannelKind::UiaDesktop,
-        window_hints: vec!["settings".into(), "systemsettings".into()],
-        search_hints: vec!["find a setting".into(), "search".into()],
-        always_noise_labels: vec!["ad".into(), "sponsored".into(), "advertisement".into()],
-        conditional_noise_labels: vec![],
-    }
-}
-
-pub fn profile_for_app(app_id: &str) -> Option<AppProfile> {
-    match app_id.trim().to_ascii_lowercase().as_str() {
-        "spotify" => Some(spotify_profile()),
-        "youtube" => Some(youtube_profile()),
-        "settings" | "windows settings" | "windows_settings" => Some(settings_profile()),
-        _ => None,
     }
 }
 
@@ -292,6 +230,30 @@ pub fn run_search_and_select<C: SkillChannel, F: Fn() -> bool>(
             query: String::new(),
             selected_label: None,
             verification_detail: "Query cannot be empty.".into(),
+            steps,
+        };
+    }
+
+    // Capability guard: fail honestly and immediately if the profile does not support this skill.
+    if !profile.supports(&AppCapability::SearchAndSelect) {
+        let msg = format!(
+            "Profile '{}' does not support the search_and_select skill.",
+            profile.display_name
+        );
+        steps.push(SkillStepTrace {
+            step_number: 0,
+            step: "capability_check".into(),
+            status: "failed".into(),
+            detail: msg.clone(),
+            elapsed_ms: 0,
+        });
+        return SkillRunReport {
+            ok: false,
+            verified: false,
+            app_id: profile.id.clone(),
+            query: clean_query.into(),
+            selected_label: None,
+            verification_detail: msg,
             steps,
         };
     }
@@ -822,6 +784,393 @@ impl<'a> SkillChannel for LiveUiaDesktopChannel<'a> {
             Ok((false, "Live verification requires Windows.".into()))
         }
     }
+}
+
+/// Execute the live 5-step `search_and_select` skill chain over Chrome CDP
+/// driven strictly by `profile.cdp` (`search_selectors`, `result_selectors`,
+/// `ad_container_selectors`, `verify_url_pattern`) — zero hardcoded app logic.
+pub async fn execute_live_cdp_search_and_select(
+    profile: &AppProfile,
+    cdp_cfg: &CdpProfileConfig,
+    query: &str,
+    port: u16,
+    is_stopped: impl Fn() -> bool,
+) -> (bool, bool, Option<String>, String, Vec<SkillStepTrace>, serde_json::Value) {
+    let mut step_traces: Vec<SkillStepTrace> = Vec::new();
+    let mut selected_label: Option<String> = None;
+    let mut verified = false;
+    let empty_snap = serde_json::json!({ "untrusted_ui_data": true, "elements": [] });
+
+    let tabs_res = crate::cdp_client::list_tabs(port).await;
+    let tab_opt = match tabs_res {
+        Ok(tabs) => {
+            let hint_low = cdp_cfg.tab_url_hint.to_ascii_lowercase();
+            if let Some(existing) = tabs.into_iter().find(|t| {
+                !hint_low.is_empty() && t.url.to_ascii_lowercase().contains(&hint_low)
+            }) {
+                Some(existing)
+            } else {
+                crate::cdp_client::open_tab(port, &cdp_cfg.home_url)
+                    .await
+                    .ok()
+            }
+        }
+        Err(e) => {
+            let msg = format!("CDP unavailable on port {port}: {e}");
+            step_traces.push(SkillStepTrace {
+                step_number: 1,
+                step: "find_search_field".into(),
+                status: "failed".into(),
+                detail: msg.clone(),
+                elapsed_ms: 0,
+            });
+            return (false, false, None, msg, step_traces, empty_snap);
+        }
+    };
+
+    let Some(tab) = tab_opt else {
+        let msg = format!("Could not open or locate a {} tab via CDP.", profile.display_name);
+        return (false, false, None, msg, step_traces, empty_snap);
+    };
+
+    let _ = crate::cdp_client::activate_tab(port, &tab.id).await;
+    let mut chain_ok = true;
+    let mut chain_detail = String::new();
+    let mut snap_val = empty_snap;
+
+    let search_sel_json =
+        serde_json::to_string(&cdp_cfg.search_selectors.join(", ")).unwrap_or_else(|_| "\"\"".into());
+    let submit_sel_json = serde_json::to_string(&cdp_cfg.submit_button_selectors.join(", "))
+        .unwrap_or_else(|_| "\"\"".into());
+    let result_sel_json =
+        serde_json::to_string(&cdp_cfg.result_selectors.join(", ")).unwrap_or_else(|_| "\"\"".into());
+    let ad_sel_json = serde_json::to_string(&cdp_cfg.ad_container_selectors.join(", "))
+        .unwrap_or_else(|_| "\"\"".into());
+    let verify_pat_json =
+        serde_json::to_string(&cdp_cfg.verify_url_pattern).unwrap_or_else(|_| "\"\"".into());
+
+    // Step 1: find_search_field
+    let t1 = Instant::now();
+    let find_js = format!(
+        r#"(function(){{
+            const el = document.querySelector({search_sel_json});
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return {{ role: 'searchbox', name: el.getAttribute('aria-label') || el.placeholder || 'Search', x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height), enabled: !el.disabled }};
+        }})()"#
+    );
+    let mut found_input = serde_json::Value::Null;
+    for _ in 0..10 {
+        if is_stopped() {
+            break;
+        }
+        if let Ok(v) = crate::cdp_client::cdp_eval_json(port, &tab.id, &find_js).await {
+            if !v.is_null() {
+                found_input = v;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    if is_stopped() {
+        chain_ok = false;
+        chain_detail = "Aborted by emergency stop before find_search_field.".into();
+        step_traces.push(SkillStepTrace {
+            step_number: 1,
+            step: "find_search_field".into(),
+            status: "stopped".into(),
+            detail: chain_detail.clone(),
+            elapsed_ms: t1.elapsed().as_millis() as u64,
+        });
+    } else if found_input.is_null() {
+        chain_ok = false;
+        chain_detail = format!("Searchbox not found in {} DOM.", profile.display_name);
+        step_traces.push(SkillStepTrace {
+            step_number: 1,
+            step: "find_search_field".into(),
+            status: "failed".into(),
+            detail: chain_detail.clone(),
+            elapsed_ms: t1.elapsed().as_millis() as u64,
+        });
+    } else {
+        step_traces.push(SkillStepTrace {
+            step_number: 1,
+            step: "find_search_field".into(),
+            status: "succeeded".into(),
+            detail: format!(
+                "Located searchbox '{}' via CDP DOM.",
+                found_input.get("name").and_then(|v| v.as_str()).unwrap_or("Search")
+            ),
+            elapsed_ms: t1.elapsed().as_millis() as u64,
+        });
+    }
+
+    // Step 2: type_query
+    if chain_ok {
+        let t2 = Instant::now();
+        if is_stopped() {
+            chain_ok = false;
+            chain_detail = "Aborted by emergency stop before type_query.".into();
+            step_traces.push(SkillStepTrace {
+                step_number: 2,
+                step: "type_query".into(),
+                status: "stopped".into(),
+                detail: chain_detail.clone(),
+                elapsed_ms: 0,
+            });
+        } else {
+            let q_json = serde_json::to_string(query.trim()).unwrap_or_else(|_| "\"\"".into());
+            let fallback_nav = if let Some(ref tmpl) = cdp_cfg.results_url_template {
+                let t_json = serde_json::to_string(tmpl).unwrap_or_else(|_| "\"\"".into());
+                let hint_json = serde_json::to_string(&cdp_cfg.verify_url_pattern)
+                    .unwrap_or_else(|_| "\"\"".into());
+                format!(
+                    "if ({t_json}) {{ const target = {t_json}.replace('{{query}}', encodeURIComponent({q_json})); if (location.href !== target && !location.href.includes({hint_json})) {{ location.assign(target); }} }}"
+                )
+            } else {
+                String::new()
+            };
+            let type_js = format!(
+                r#"(function(){{
+                    const el = document.querySelector({search_sel_json});
+                    if (!el) return false;
+                    el.focus();
+                    el.value = {q_json};
+                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                    const btn = {submit_sel_json} ? document.querySelector({submit_sel_json}) : null;
+                    if (btn) {{ btn.click(); }}
+                    const form = el.closest('form');
+                    if (form && form.requestSubmit) {{ try {{ form.requestSubmit(); }} catch (_) {{}} }}
+                    {fallback_nav}
+                    return true;
+                }})()"#
+            );
+            match crate::cdp_client::cdp_eval_json(port, &tab.id, &type_js).await {
+                Ok(v) if v.as_bool() == Some(true) => {
+                    step_traces.push(SkillStepTrace {
+                        step_number: 2,
+                        step: "type_query".into(),
+                        status: "succeeded".into(),
+                        detail: format!("Submitted query '{}' on {}.", query.trim(), profile.display_name),
+                        elapsed_ms: t2.elapsed().as_millis() as u64,
+                    });
+                }
+                Ok(_) => {
+                    chain_ok = false;
+                    chain_detail = format!("Failed to focus/submit {} search input.", profile.display_name);
+                    step_traces.push(SkillStepTrace {
+                        step_number: 2,
+                        step: "type_query".into(),
+                        status: "failed".into(),
+                        detail: chain_detail.clone(),
+                        elapsed_ms: t2.elapsed().as_millis() as u64,
+                    });
+                }
+                Err(e) => {
+                    chain_ok = false;
+                    chain_detail = format!("CDP type_query error: {e}");
+                    step_traces.push(SkillStepTrace {
+                        step_number: 2,
+                        step: "type_query".into(),
+                        status: "failed".into(),
+                        detail: chain_detail.clone(),
+                        elapsed_ms: t2.elapsed().as_millis() as u64,
+                    });
+                }
+            }
+        }
+    }
+
+    // Step 3: inspect_results
+    let mut top_candidate: Option<UiElement> = None;
+    if chain_ok {
+        let t3 = Instant::now();
+        let list_js = format!(
+            r#"(function(){{
+                const out = [];
+                const adSel = {ad_sel_json};
+                const adSet = new Set(adSel ? Array.from(document.querySelectorAll(adSel)) : []);
+                const links = document.querySelectorAll({result_sel_json});
+                const pat = {verify_pat_json};
+                for (const a of links) {{
+                    if (out.length >= 60) break;
+                    const text = (a.innerText || a.textContent || a.getAttribute('title') || '').trim();
+                    const href = a.getAttribute('href') || '';
+                    if (!text || (pat && !href.includes(pat))) continue;
+                    const isAd = (adSel && !!a.closest(adSel)) || adSet.has(a);
+                    const r = a.getBoundingClientRect();
+                    out.push({{
+                        id: href,
+                        role: 'link',
+                        name: isAd ? ('Ad ' + text) : text,
+                        x: Math.round(r.x),
+                        y: Math.round(r.y),
+                        width: Math.round(r.width),
+                        height: Math.round(r.height),
+                        enabled: true
+                    }});
+                }}
+                return out;
+            }})()"#
+        );
+        let mut elements = Vec::new();
+        for _ in 0..12 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if is_stopped() {
+                break;
+            }
+            if let Ok(serde_json::Value::Array(arr)) =
+                crate::cdp_client::cdp_eval_json(port, &tab.id, &list_js).await
+            {
+                if !arr.is_empty() {
+                    elements = arr
+                        .into_iter()
+                        .map(|item| UiElement {
+                            id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            role: "link".into(),
+                            name: item.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            x: item.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                            y: item.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                            width: item.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                            height: item.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                            enabled: true,
+                            source: ObservationSource::Cdp,
+                        })
+                        .collect();
+                    break;
+                }
+            }
+        }
+        let snap = ElementSnapshot::from_elements(
+            ObservationSource::Cdp,
+            tab.title.clone(),
+            elements,
+            MAX_SNAPSHOT_ITEMS,
+        );
+        snap_val = serde_json::to_value(&snap).unwrap_or_default();
+        let ranked = rank_result_candidates(query, &snap, profile);
+        if let Some((best, score)) = ranked.first() {
+            let chosen = (*best).clone();
+            selected_label = Some(chosen.name.clone());
+            step_traces.push(SkillStepTrace {
+                step_number: 3,
+                step: "inspect_results".into(),
+                status: "succeeded".into(),
+                detail: format!(
+                    "Inspected {} candidate(s); top non-ad match '{}' (score {score}).",
+                    snap.elements.len(),
+                    chosen.name
+                ),
+                elapsed_ms: t3.elapsed().as_millis() as u64,
+            });
+            top_candidate = Some(chosen);
+        } else {
+            chain_ok = false;
+            chain_detail = format!(
+                "No matching non-ad {} result found among {} item(s).",
+                profile.display_name,
+                snap.elements.len()
+            );
+            step_traces.push(SkillStepTrace {
+                step_number: 3,
+                step: "inspect_results".into(),
+                status: "failed".into(),
+                detail: chain_detail.clone(),
+                elapsed_ms: t3.elapsed().as_millis() as u64,
+            });
+        }
+    }
+
+    // Step 4: select_item
+    if chain_ok {
+        if let Some(ref chosen) = top_candidate {
+            let t4 = Instant::now();
+            if is_stopped() {
+                chain_ok = false;
+                chain_detail = "Aborted by emergency stop before select_item.".into();
+                step_traces.push(SkillStepTrace {
+                    step_number: 4,
+                    step: "select_item".into(),
+                    status: "stopped".into(),
+                    detail: chain_detail.clone(),
+                    elapsed_ms: 0,
+                });
+            } else {
+                let href_json = serde_json::to_string(&chosen.id).unwrap_or_else(|_| "\"\"".into());
+                let click_js = format!(
+                    r#"(function(){{
+                        const target = Array.from(document.querySelectorAll('a[href]')).find(a => a.getAttribute('href') === {href_json});
+                        if (!target) return false;
+                        target.click();
+                        return true;
+                    }})()"#
+                );
+                match crate::cdp_client::cdp_eval_json(port, &tab.id, &click_js).await {
+                    Ok(v) if v.as_bool() == Some(true) => {
+                        step_traces.push(SkillStepTrace {
+                            step_number: 4,
+                            step: "select_item".into(),
+                            status: "succeeded".into(),
+                            detail: format!("Clicked '{}' via DOM href.", chosen.name),
+                            elapsed_ms: t4.elapsed().as_millis() as u64,
+                        });
+                    }
+                    _ => {
+                        chain_ok = false;
+                        chain_detail = format!("Failed to click matched item '{}'.", chosen.name);
+                        step_traces.push(SkillStepTrace {
+                            step_number: 4,
+                            step: "select_item".into(),
+                            status: "failed".into(),
+                            detail: chain_detail.clone(),
+                            elapsed_ms: t4.elapsed().as_millis() as u64,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 5: verify_state
+    if chain_ok {
+        let t5 = Instant::now();
+        let mut final_url = String::new();
+        let mut final_title = String::new();
+        for _ in 0..10 {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            if let Ok(tabs) = crate::cdp_client::list_tabs(port).await {
+                if let Some(cur) = tabs.into_iter().find(|t| t.id == tab.id) {
+                    final_url = cur.url;
+                    final_title = cur.title;
+                    if !cdp_cfg.verify_url_pattern.is_empty()
+                        && final_url.contains(&cdp_cfg.verify_url_pattern)
+                    {
+                        verified = true;
+                        break;
+                    }
+                }
+            }
+        }
+        chain_detail = if verified {
+            format!(
+                "Verified {} destination: '{final_title}' ({final_url}).",
+                profile.display_name
+            )
+        } else {
+            format!("Unverified: tab URL remained '{final_url}'.")
+        };
+        step_traces.push(SkillStepTrace {
+            step_number: 5,
+            step: "verify_state".into(),
+            status: if verified { "succeeded".into() } else { "failed".into() },
+            detail: chain_detail.clone(),
+            elapsed_ms: t5.elapsed().as_millis() as u64,
+        });
+        chain_ok = verified;
+    }
+
+    (chain_ok, verified, selected_label, chain_detail, step_traces, snap_val)
 }
 
 #[cfg(test)]

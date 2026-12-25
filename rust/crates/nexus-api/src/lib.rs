@@ -12,6 +12,7 @@ pub mod action_state;
 pub mod adaptive_planner;
 pub mod ai_core;
 pub mod app_discovery;
+pub mod app_profiles;
 pub mod cdp_client;
 pub mod conversations;
 pub mod experience_store;
@@ -4651,21 +4652,36 @@ fn default_user_typed_skill() -> String {
     "user_typed".to_string()
 }
 
-/// Auth-protected endpoint exposing the scoped Phase B universal skill chain
-/// (`find_search_field -> type_query -> inspect_results -> select_item -> verify_state`).
+async fn skill_profiles_handler() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "profiles": app_profiles::list_profiles() }))
+}
+
+/// Thin HTTP handler delegating to `universal_skill` + declarative `app_profiles`.
 async fn skill_search_and_select_handler(
     State(state): State<AppState>,
     Json(req): Json<UniversalSkillSearchRequest>,
 ) -> Response {
-    let Some(profile) = universal_skill::profile_for_app(&req.app_id) else {
+    let Some(profile) = app_profiles::resolve_profile(&req.app_id) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
-                "error": format!("Unsupported app_id '{}'. Use 'spotify', 'youtube', or 'settings'.", req.app_id)
+                "error": format!("Unsupported app_id '{}'. Use GET /api/skills/profiles to list supported profiles.", req.app_id)
             })),
         )
             .into_response();
     };
+    if !profile.supports(&app_profiles::AppCapability::SearchAndSelect) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "app_id": profile.id,
+                "error": format!("Profile '{}' does not support the search_and_select skill.", profile.display_name)
+            })),
+        )
+            .into_response();
+    }
     if req.query.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -4674,7 +4690,6 @@ async fn skill_search_and_select_handler(
             .into_response();
     }
 
-    // Check safety gateway before creating any running state.
     let eval = safety_gateway::evaluate_action(&safety_gateway::ActionEvaluationRequest {
         input_source: req.input_source.clone(),
         user_task: format!("search and select '{}' in {}", req.query, profile.display_name),
@@ -4691,7 +4706,6 @@ async fn skill_search_and_select_handler(
             .into_response();
     }
 
-    // Pre-commit action_state RUNNING before inspecting/acting.
     let action_rec = state
         .action_states
         .create(&action_state::CreateActionExecRequest {
@@ -4711,7 +4725,6 @@ async fn skill_search_and_select_handler(
         );
     }
 
-    // Ensure independent physical ESC watcher is active.
     let esc_flag = Arc::new(AtomicBool::new(true));
     spawn_esc_watcher_for_active_work(&state, Some(esc_flag.clone()));
     struct EscGuard(Arc<AtomicBool>);
@@ -4722,396 +4735,66 @@ async fn skill_search_and_select_handler(
     }
     let _esc_guard = EscGuard(esc_flag);
 
-    // Execute the full live 5-step chain:
-    //   BrowserCdp (YouTube): real loopback CDP WebSocket DOM/AX execution
-    //   UiaDesktop (Spotify): OCR/UIA snapshot inspection (live UIA typing next step)
-    let mut step_traces: Vec<universal_skill::SkillStepTrace> = Vec::new();
-    let mut selected_label: Option<String> = None;
-    let mut verified = false;
-    let (ok, detail, snapshot_meta) = if profile.channel == universal_skill::ChannelKind::BrowserCdp {
-        let port = req.cdp_port.unwrap_or(cdp_client::DEFAULT_CDP_PORT);
-        let tabs_res = cdp_client::list_tabs(port).await;
-        let tab_opt = match tabs_res {
-            Ok(tabs) => {
-                if let Some(existing) = tabs
-                    .into_iter()
-                    .find(|t| t.url.to_ascii_lowercase().contains("youtube.com"))
-                {
-                    Some(existing)
-                } else {
-                    cdp_client::open_tab(port, "https://www.youtube.com").await.ok()
-                }
-            }
-            Err(e) => {
-                let msg = format!("CDP unavailable on port {port}: {e}");
-                step_traces.push(universal_skill::SkillStepTrace {
-                    step_number: 1,
-                    step: "find_search_field".into(),
-                    status: "failed".into(),
-                    detail: msg.clone(),
-                    elapsed_ms: 0,
-                });
+    let (ok, verified, selected_label, detail, step_traces, snapshot_meta) =
+        if profile.channel == universal_skill::ChannelKind::BrowserCdp {
+            let Some(ref cdp_cfg) = profile.cdp else {
                 return (
-                    StatusCode::OK,
+                    StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({
                         "ok": false,
                         "verified": false,
-                        "app_id": profile.id,
-                        "channel": profile.channel,
-                        "action_id": action_rec.map(|r| r.id),
-                        "detail": msg,
-                        "steps": step_traces,
+                        "error": format!("Profile '{}' is missing CDP configuration.", profile.display_name)
                     })),
                 )
                     .into_response();
-            }
-        };
-
-        if let Some(tab) = tab_opt {
-            let _ = cdp_client::activate_tab(port, &tab.id).await;
-            let mut chain_ok = true;
-            let mut chain_detail = String::new();
-            let mut snap_val = serde_json::json!({ "untrusted_ui_data": true, "elements": [] });
-
-            // Wait briefly for YouTube DOM if freshly opened.
-            let t1 = std::time::Instant::now();
-            let find_js = r#"(function(){
-                const el = document.querySelector('input[name="search_query"], input#search, [role="searchbox"]');
-                if (!el) return null;
-                const r = el.getBoundingClientRect();
-                return { role: 'searchbox', name: el.getAttribute('aria-label') || el.placeholder || 'Search', x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height), enabled: !el.disabled };
-            })()"#;
-            let mut found_input = serde_json::Value::Null;
-            for _ in 0..10 {
-                if state.computer.emergency_stop.is_stopped() {
-                    break;
-                }
-                if let Ok(v) = cdp_client::cdp_eval_json(port, &tab.id, find_js).await {
-                    if !v.is_null() {
-                        found_input = v;
-                        break;
-                    }
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            }
-            if state.computer.emergency_stop.is_stopped() {
-                chain_ok = false;
-                chain_detail = "Aborted by emergency stop before find_search_field.".into();
-                step_traces.push(universal_skill::SkillStepTrace {
-                    step_number: 1,
-                    step: "find_search_field".into(),
-                    status: "stopped".into(),
-                    detail: chain_detail.clone(),
-                    elapsed_ms: t1.elapsed().as_millis() as u64,
-                });
-            } else if found_input.is_null() {
-                chain_ok = false;
-                chain_detail = "YouTube searchbox not found in DOM.".into();
-                step_traces.push(universal_skill::SkillStepTrace {
-                    step_number: 1,
-                    step: "find_search_field".into(),
-                    status: "failed".into(),
-                    detail: chain_detail.clone(),
-                    elapsed_ms: t1.elapsed().as_millis() as u64,
-                });
-            } else {
-                step_traces.push(universal_skill::SkillStepTrace {
-                    step_number: 1,
-                    step: "find_search_field".into(),
-                    status: "succeeded".into(),
-                    detail: format!(
-                        "Located searchbox '{}' via CDP DOM.",
-                        found_input.get("name").and_then(|v| v.as_str()).unwrap_or("Search")
-                    ),
-                    elapsed_ms: t1.elapsed().as_millis() as u64,
-                });
-            }
-
-            // Step 2: type_query (JSON-escaped string, emergency-stop checked before input).
-            if chain_ok {
-                let t2 = std::time::Instant::now();
-                if state.computer.emergency_stop.is_stopped() {
-                    chain_ok = false;
-                    chain_detail = "Aborted by emergency stop before type_query.".into();
-                    step_traces.push(universal_skill::SkillStepTrace {
-                        step_number: 2,
-                        step: "type_query".into(),
-                        status: "stopped".into(),
-                        detail: chain_detail.clone(),
-                        elapsed_ms: 0,
-                    });
-                } else {
-                    let q_json = serde_json::to_string(req.query.trim()).unwrap_or_else(|_| "\"\"".into());
-                    let type_js = format!(
-                        r#"(function(){{
-                            const el = document.querySelector('input[name="search_query"], input#search, [role="searchbox"]');
-                            if (!el) return false;
-                            el.focus();
-                            el.value = {q_json};
-                            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                            const btn = document.querySelector('button.ytSearchboxComponentSearchButton, button#search-icon-legacy, button[aria-label="Search"]');
-                            if (btn) {{ btn.click(); }}
-                            const form = el.closest('form');
-                            if (form && form.requestSubmit) {{ try {{ form.requestSubmit(); }} catch (_) {{}} }}
-                            if (location.hostname.includes('youtube.com') && location.pathname !== '/results') {{
-                                location.assign('https://www.youtube.com/results?search_query=' + encodeURIComponent({q_json}));
-                            }}
-                            return true;
-                        }})()"#
-                    );
-                    match cdp_client::cdp_eval_json(port, &tab.id, &type_js).await {
-                        Ok(v) if v.as_bool() == Some(true) => {
-                            step_traces.push(universal_skill::SkillStepTrace {
-                                step_number: 2,
-                                step: "type_query".into(),
-                                status: "succeeded".into(),
-                                detail: format!("Submitted query '{}' on YouTube.", req.query.trim()),
-                                elapsed_ms: t2.elapsed().as_millis() as u64,
-                            });
-                        }
-                        Ok(_) => {
-                            chain_ok = false;
-                            chain_detail = "Failed to focus/submit YouTube search input.".into();
-                            step_traces.push(universal_skill::SkillStepTrace {
-                                step_number: 2,
-                                step: "type_query".into(),
-                                status: "failed".into(),
-                                detail: chain_detail.clone(),
-                                elapsed_ms: t2.elapsed().as_millis() as u64,
-                            });
-                        }
-                        Err(e) => {
-                            chain_ok = false;
-                            chain_detail = format!("CDP type_query error: {e}");
-                            step_traces.push(universal_skill::SkillStepTrace {
-                                step_number: 2,
-                                step: "type_query".into(),
-                                status: "failed".into(),
-                                detail: chain_detail.clone(),
-                                elapsed_ms: t2.elapsed().as_millis() as u64,
-                            });
-                        }
-                    }
-                }
-            }
-
-            // Step 3: inspect_results (extract up to 60 candidates, marking ad/sponsored entries).
-            let mut top_candidate: Option<universal_skill::UiElement> = None;
-            if chain_ok {
-                let t3 = std::time::Instant::now();
-                let list_js = r#"(function(){
-                    const out = [];
-                    const ads = document.querySelectorAll('ytd-ad-slot-renderer, [aria-label*="Sponsored"]');
-                    const adSet = new Set(Array.from(ads));
-                    const links = document.querySelectorAll('ytd-video-renderer a#video-title, a#video-title-link, a#video-title, a[href*="/watch?v="]');
-                    for (const a of links) {
-                        if (out.length >= 60) break;
-                        const text = (a.innerText || a.textContent || a.getAttribute('title') || '').trim();
-                        const href = a.getAttribute('href') || '';
-                        if (!text || !href.includes('/watch?v=')) continue;
-                        const isAd = !!a.closest('ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer') || adSet.has(a);
-                        const r = a.getBoundingClientRect();
-                        out.push({
-                            id: href,
-                            role: 'link',
-                            name: isAd ? ('Ad ' + text) : text,
-                            x: Math.round(r.x),
-                            y: Math.round(r.y),
-                            width: Math.round(r.width),
-                            height: Math.round(r.height),
-                            enabled: true
-                        });
-                    }
-                    return out;
-                })()"#;
-                let mut elements = Vec::new();
-                for _ in 0..12 {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    if state.computer.emergency_stop.is_stopped() {
-                        break;
-                    }
-                    if let Ok(serde_json::Value::Array(arr)) =
-                        cdp_client::cdp_eval_json(port, &tab.id, list_js).await
-                    {
-                        if !arr.is_empty() {
-                            elements = arr
-                                .into_iter()
-                                .map(|item| universal_skill::UiElement {
-                                    id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                                    role: "link".into(),
-                                    name: item.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
-                                    x: item.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-                                    y: item.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-                                    width: item.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-                                    height: item.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-                                    enabled: true,
-                                    source: universal_skill::ObservationSource::Cdp,
-                                })
-                                .collect();
-                            break;
-                        }
-                    }
-                }
-                let snap = universal_skill::ElementSnapshot::from_elements(
-                    universal_skill::ObservationSource::Cdp,
-                    tab.title.clone(),
-                    elements,
-                    universal_skill::MAX_SNAPSHOT_ITEMS,
-                );
-                snap_val = serde_json::to_value(&snap).unwrap_or_default();
-                let ranked = universal_skill::rank_result_candidates(&req.query, &snap, &profile);
-                if let Some((best, score)) = ranked.first() {
-                    let chosen = (*best).clone();
-                    selected_label = Some(chosen.name.clone());
-                    step_traces.push(universal_skill::SkillStepTrace {
-                        step_number: 3,
-                        step: "inspect_results".into(),
-                        status: "succeeded".into(),
-                        detail: format!(
-                            "Inspected {} candidate(s); top non-ad match '{}' (score {score}).",
-                            snap.elements.len(),
-                            chosen.name
-                        ),
-                        elapsed_ms: t3.elapsed().as_millis() as u64,
-                    });
-                    top_candidate = Some(chosen);
-                } else {
-                    chain_ok = false;
-                    chain_detail = format!(
-                        "No matching non-ad YouTube result found among {} item(s).",
-                        snap.elements.len()
-                    );
-                    step_traces.push(universal_skill::SkillStepTrace {
-                        step_number: 3,
-                        step: "inspect_results".into(),
-                        status: "failed".into(),
-                        detail: chain_detail.clone(),
-                        elapsed_ms: t3.elapsed().as_millis() as u64,
-                    });
-                }
-            }
-
-            // Step 4: select_item (DOM click on exact matched href — never blind coordinates).
-            if chain_ok {
-                if let Some(ref chosen) = top_candidate {
-                    let t4 = std::time::Instant::now();
-                    if state.computer.emergency_stop.is_stopped() {
-                        chain_ok = false;
-                        chain_detail = "Aborted by emergency stop before select_item.".into();
-                        step_traces.push(universal_skill::SkillStepTrace {
-                            step_number: 4,
-                            step: "select_item".into(),
-                            status: "stopped".into(),
-                            detail: chain_detail.clone(),
-                            elapsed_ms: 0,
-                        });
-                    } else {
-                        let href_json = serde_json::to_string(&chosen.id).unwrap_or_else(|_| "\"\"".into());
-                        let click_js = format!(
-                            r#"(function(){{
-                                const target = Array.from(document.querySelectorAll('a[href]')).find(a => a.getAttribute('href') === {href_json});
-                                if (!target) return false;
-                                target.click();
-                                return true;
-                            }})()"#
-                        );
-                        match cdp_client::cdp_eval_json(port, &tab.id, &click_js).await {
-                            Ok(v) if v.as_bool() == Some(true) => {
-                                step_traces.push(universal_skill::SkillStepTrace {
-                                    step_number: 4,
-                                    step: "select_item".into(),
-                                    status: "succeeded".into(),
-                                    detail: format!("Clicked '{}' via DOM href.", chosen.name),
-                                    elapsed_ms: t4.elapsed().as_millis() as u64,
-                                });
-                            }
-                            _ => {
-                                chain_ok = false;
-                                chain_detail = format!("Failed to click matched item '{}'.", chosen.name);
-                                step_traces.push(universal_skill::SkillStepTrace {
-                                    step_number: 4,
-                                    step: "select_item".into(),
-                                    status: "failed".into(),
-                                    detail: chain_detail.clone(),
-                                    elapsed_ms: t4.elapsed().as_millis() as u64,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Step 5: verify_state (confirm tab URL actually transitioned to /watch?v=).
-            if chain_ok {
-                let t5 = std::time::Instant::now();
-                let mut final_url = String::new();
-                let mut final_title = String::new();
-                for _ in 0..10 {
-                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                    if let Ok(tabs) = cdp_client::list_tabs(port).await {
-                        if let Some(cur) = tabs.into_iter().find(|t| t.id == tab.id) {
-                            final_url = cur.url;
-                            final_title = cur.title;
-                            if final_url.contains("/watch?v=") {
-                                verified = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                chain_detail = if verified {
-                    format!("Verified YouTube playback page: '{final_title}' ({final_url}).")
-                } else {
-                    format!("Unverified: tab URL remained '{final_url}'.")
-                };
-                step_traces.push(universal_skill::SkillStepTrace {
-                    step_number: 5,
-                    step: "verify_state".into(),
-                    status: if verified { "succeeded".into() } else { "failed".into() },
-                    detail: chain_detail.clone(),
-                    elapsed_ms: t5.elapsed().as_millis() as u64,
-                });
-                chain_ok = verified;
-            }
-
-            (chain_ok, chain_detail, snap_val)
-        } else {
-            (false, "Could not open or locate a YouTube tab via CDP.".into(), serde_json::json!({ "untrusted_ui_data": true, "elements": [] }))
-        }
-    } else {
-        let computer = state.computer.clone();
-        let query_owned = req.query.clone();
-        let source_owned = req.input_source.clone();
-        let profile_clone = profile.clone();
-        let report = tokio::task::spawn_blocking(move || {
-            let ch = universal_skill::LiveUiaDesktopChannel {
-                computer: &computer,
-                max_items: universal_skill::MAX_SNAPSHOT_ITEMS,
             };
-            universal_skill::run_search_and_select(
-                &query_owned,
-                &source_owned,
-                &profile_clone,
-                &ch,
-                || computer.emergency_stop.is_stopped(),
+            let port = req.cdp_port.unwrap_or(cdp_client::DEFAULT_CDP_PORT);
+            let computer_stop = state.computer.clone();
+            universal_skill::execute_live_cdp_search_and_select(
+                &profile,
+                cdp_cfg,
+                &req.query,
+                port,
+                || computer_stop.emergency_stop.is_stopped(),
             )
-        })
-        .await
-        .unwrap_or_else(|e| universal_skill::SkillRunReport {
-            ok: false,
-            verified: false,
-            app_id: profile.id.clone(),
-            query: req.query.clone(),
-            selected_label: None,
-            verification_detail: format!("Skill worker failed: {e}"),
-            steps: Vec::new(),
-        });
-        verified = report.verified;
-        selected_label = report.selected_label.clone();
-        step_traces = report.steps;
-        (report.ok, report.verification_detail, serde_json::json!({ "untrusted_ui_data": true }))
-    };
+            .await
+        } else {
+            let computer = state.computer.clone();
+            let query_owned = req.query.clone();
+            let source_owned = req.input_source.clone();
+            let profile_clone = profile.clone();
+            let report = tokio::task::spawn_blocking(move || {
+                let ch = universal_skill::LiveUiaDesktopChannel {
+                    computer: &computer,
+                    max_items: universal_skill::MAX_SNAPSHOT_ITEMS,
+                };
+                universal_skill::run_search_and_select(
+                    &query_owned,
+                    &source_owned,
+                    &profile_clone,
+                    &ch,
+                    || computer.emergency_stop.is_stopped(),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| universal_skill::SkillRunReport {
+                ok: false,
+                verified: false,
+                app_id: profile.id.clone(),
+                query: req.query.clone(),
+                selected_label: None,
+                verification_detail: format!("Skill worker failed: {e}"),
+                steps: Vec::new(),
+            });
+            (
+                report.ok,
+                report.verified,
+                report.selected_label,
+                report.verification_detail,
+                report.steps,
+                serde_json::json!({ "untrusted_ui_data": true }),
+            )
+        };
 
     if let Some(ref rec) = action_rec {
         let _ = state.action_states.transition(
@@ -5639,6 +5322,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/apps/discovered", get(discovered_apps_handler))
         .route("/api/computer/smart-click", post(smart_click_handler))
         .route("/api/cdp/tabs/activate", post(cdp_activate_tab_handler))
+        .route("/api/skills/profiles", get(skill_profiles_handler))
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
         .route("/api/experience/tasks", get(experience_list_handler))
         .route("/api/experience/search", get(experience_search_handler))
