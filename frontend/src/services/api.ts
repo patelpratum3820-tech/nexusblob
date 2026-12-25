@@ -127,7 +127,16 @@ async function safeFetch<T>(url: string, options?: RequestInit, fallback?: T): P
   try {
     const headers = await buildAuthHeaders(options?.headers);
     const res = await nexusFetch(url, { ...options, headers });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const msg =
+        typeof data?.detail === 'string'
+          ? data.detail
+          : typeof data?.error === 'string'
+          ? data.error
+          : '';
+      throw new Error(msg ? `HTTP ${res.status}: ${msg}` : `HTTP ${res.status}`);
+    }
     return await res.json();
   } catch (err) {
     if (fallback !== undefined) return fallback;
@@ -1564,6 +1573,50 @@ export const api = {
           start_url: opts?.startUrl ?? null,
           max_browser_steps: opts?.maxBrowserSteps ?? 6,
         }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+  },
+  learning: {
+    list: async (): Promise<{
+      corrections: Array<{
+        id: number;
+        kind: 'phrase_fix' | 'query_alias' | 'instruction';
+        wrong_text: string;
+        right_text: string;
+        service: string;
+        use_count: number;
+      }>;
+    }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/learning/corrections`, { headers });
+      const data = await res.json().catch(() => ({ corrections: [] }));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    save: async (payload: {
+      kind?: 'phrase_fix' | 'query_alias' | 'instruction';
+      wrong_text?: string;
+      right_text: string;
+      service?: string;
+    }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/learning/corrections`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    remove: async (id: number) => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/learning/corrections/${id}`, {
+        method: 'DELETE',
+        headers,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);

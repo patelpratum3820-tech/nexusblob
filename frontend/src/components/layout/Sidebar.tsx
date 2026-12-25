@@ -3,8 +3,6 @@ import {
   AudioLines,
   Bookmark,
   FileText,
-  FolderKanban,
-  Globe,
   History,
   LayoutDashboard,
   MessageSquare,
@@ -33,6 +31,10 @@ interface SidebarProps {
   activeConversationId: string | null;
   onSelectConversation: (conversationId: string) => void;
   onDeleteConversation: (conversationId: string) => void;
+}
+
+function isVoiceConversation(conv: ConversationSummary): boolean {
+  return conv.title.trim().toLowerCase() === 'voice studio';
 }
 
 function classifyDateBucket(isoOrSqliteDate: string): 'Today' | 'Previous 7 Days' | 'Older' {
@@ -65,6 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<ConversationSearchHit[] | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [showAllHistory, setShowAllHistory] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -106,7 +109,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [searchQuery]);
 
-  const savedThreads = useMemo(() => conversations.slice(0, 2), [conversations]);
+  // Separate Chat history from Voice Studio history cleanly.
+  const isVoiceView = activeTab === 'voice';
+  const filteredByMode = useMemo(
+    () =>
+      conversations.filter((c) =>
+        isVoiceView ? isVoiceConversation(c) : !isVoiceConversation(c)
+      ),
+    [conversations, isVoiceView]
+  );
+
+  const savedThreads = useMemo(() => filteredByMode.slice(0, 3), [filteredByMode]);
 
   const groupedConversations = useMemo(() => {
     const buckets: Record<'Today' | 'Previous 7 Days' | 'Older', ConversationSummary[]> = {
@@ -114,16 +127,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       'Previous 7 Days': [],
       Older: [],
     };
-    for (const c of conversations) {
+    for (const c of filteredByMode) {
       buckets[classifyDateBucket(c.updated_at)].push(c);
     }
     return buckets;
-  }, [conversations]);
+  }, [filteredByMode]);
 
   return (
     <aside
-      aria-label="Chat History and Saved Conversations"
-      className={`h-full shrink-0 vision-glass rounded-3xl p-3.5 flex flex-col gap-3.5 transition-all duration-200 select-none ${
+      aria-label="Workspace Navigation and Saved Conversations"
+      className={`h-full shrink-0 vision-glass rounded-3xl p-3.5 flex flex-col gap-3 transition-all duration-200 select-none ${
         isCollapsed ? 'w-[60px]' : 'w-64'
       }`}
     >
@@ -146,7 +159,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`p-2 rounded-full text-spatial-muted hover:text-spatial-ink hover:bg-[var(--spatial-soft)] transition-colors ${
             isCollapsed ? 'mx-auto' : ''
           }`}
-          title={isCollapsed ? 'Expand threads sidebar' : 'Collapse threads sidebar'}
+          title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
           {isCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
         </button>
@@ -163,6 +176,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       )}
 
+      {/* Primary Navigation Moved to Top (Projects & Research removed) */}
+      <div className="pb-2.5 border-b border-[var(--spatial-border)] flex flex-col gap-1 shrink-0">
+        {([
+          { id: 'today', label: 'Today Overview', icon: LayoutDashboard },
+          { id: 'chat', label: 'Chat & Revisions', icon: MessageSquare },
+          { id: 'voice', label: 'Voice Studio', icon: AudioLines },
+          { id: 'actions', label: 'Actions & Routines', icon: History },
+          { id: 'settings', label: 'Settings', icon: Settings },
+        ] as const).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectTab(item.id)}
+              title={item.label}
+              className={`w-full px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 transition-colors ${
+                isCollapsed ? 'justify-center px-0' : ''
+              } ${
+                active
+                  ? 'bg-spatial-ink text-spatial-inv font-medium'
+                  : 'text-spatial-muted hover:bg-[var(--spatial-soft)] hover:text-spatial-ink'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              {!isCollapsed && <span className="truncate">{item.label}</span>}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Search Chats Input (SQLite FTS5) */}
       {!isCollapsed && (
         <div className="relative flex items-center shrink-0">
@@ -172,7 +217,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search chats..."
+            placeholder={isVoiceView ? 'Search voice history...' : 'Search chats...'}
             aria-label="Search chats"
             className="w-full pl-8 pr-7 py-1.5 rounded-full vision-field text-xs placeholder:text-spatial-muted focus:ring-1 focus:ring-spatial-teal focus:outline-none"
           />
@@ -189,9 +234,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Threads / Saved Conversations */}
+      {/* Separated Saved Conversations Under Navigation */}
       {!isCollapsed && (
-        <div className="flex-1 flex flex-col gap-3.5 overflow-y-auto pr-0.5 min-h-0">
+        <div className="flex-1 flex flex-col gap-3 overflow-y-auto pr-0.5 min-h-0">
           {searchHits !== null ? (
             <div className="space-y-1">
               <div className="px-2 text-[11px] font-semibold text-spatial-muted uppercase tracking-wider">
@@ -231,120 +276,113 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ) : (
             <>
-              {savedThreads.length > 0 && (
+              <div className="flex items-center justify-between px-2">
+                <span className="text-[11px] font-semibold text-spatial-muted uppercase tracking-wider">
+                  {isVoiceView ? 'Saved Voice' : 'Saved Chats'}
+                </span>
+                {filteredByMode.length > savedThreads.length && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllHistory((v) => !v)}
+                    className="text-[10px] font-medium text-spatial-teal hover:underline"
+                  >
+                    {showAllHistory ? 'Saved Only' : `All (${filteredByMode.length})`}
+                  </button>
+                )}
+              </div>
+
+              {savedThreads.length > 0 && !showAllHistory && (
                 <nav aria-label="Saved Conversations" className="flex flex-col gap-1">
-                  <span className="px-2 text-[11px] font-semibold text-spatial-muted uppercase tracking-wider">
-                    Saved Conversations
-                  </span>
                   {savedThreads.map((conv) => {
                     const isActive = activeConversationId === conv.id && activeTab === 'chat';
                     return (
-                      <button
+                      <div
                         key={`saved_${conv.id}`}
-                        type="button"
                         onClick={() => {
                           onSelectTab('chat');
                           onSelectConversation(conv.id);
                         }}
-                        className={`w-full px-3 py-2 rounded-xl text-left text-xs flex items-center gap-2 transition-all ${
+                        className={`group w-full px-3 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-all ${
                           isActive
                             ? 'vision-pill font-medium text-spatial-ink'
                             : 'text-spatial-muted hover:bg-[var(--spatial-soft)] hover:text-spatial-ink'
                         }`}
                       >
-                        <Bookmark className="w-3.5 h-3.5 text-spatial-teal shrink-0" />
-                        <span className="truncate">{conv.title}</span>
-                      </button>
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <Bookmark className="w-3.5 h-3.5 text-spatial-teal shrink-0" />
+                          <span className="truncate">{conv.title}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteConversation(conv.id);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-0.5 text-spatial-muted hover:text-spatial-red transition-opacity"
+                          title="Delete conversation"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     );
                   })}
                 </nav>
               )}
 
-              {(['Today', 'Previous 7 Days', 'Older'] as const).map((bucket) => {
-                const items = groupedConversations[bucket];
-                if (items.length === 0) return null;
-                return (
-                  <div key={bucket} className="flex flex-col gap-1">
-                    <span className="px-2 text-[11px] font-semibold text-spatial-muted uppercase tracking-wider">
-                      {bucket === 'Today' ? 'Chat History · Today' : bucket}
-                    </span>
-                    {items.map((conv) => {
-                      const isActive = activeConversationId === conv.id && activeTab === 'chat';
-                      return (
-                        <div
-                          key={conv.id}
-                          onClick={() => {
-                            onSelectTab('chat');
-                            onSelectConversation(conv.id);
-                          }}
-                          className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer transition-all ${
-                            isActive
-                              ? 'vision-pill font-medium text-spatial-ink'
-                              : 'text-spatial-muted hover:bg-[var(--spatial-soft)] hover:text-spatial-ink'
-                          }`}
-                        >
-                          <span className="truncate flex-1">{conv.title}</span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteConversation(conv.id);
+              {showAllHistory &&
+                (['Today', 'Previous 7 Days', 'Older'] as const).map((bucket) => {
+                  const items = groupedConversations[bucket];
+                  if (items.length === 0) return null;
+                  return (
+                    <div key={bucket} className="flex flex-col gap-1">
+                      <span className="px-2 text-[10px] font-semibold text-spatial-muted uppercase tracking-wider">
+                        {bucket}
+                      </span>
+                      {items.map((conv) => {
+                        const isActive = activeConversationId === conv.id && activeTab === 'chat';
+                        return (
+                          <div
+                            key={conv.id}
+                            onClick={() => {
+                              onSelectTab('chat');
+                              onSelectConversation(conv.id);
                             }}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 text-spatial-muted hover:text-spatial-red transition-opacity ml-1"
-                            title="Delete conversation"
+                            className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer transition-all ${
+                              isActive
+                                ? 'vision-pill font-medium text-spatial-ink'
+                                : 'text-spatial-muted hover:bg-[var(--spatial-soft)] hover:text-spatial-ink'
+                            }`}
                           >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
+                            <span className="truncate flex-1">{conv.title}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteConversation(conv.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 p-0.5 text-spatial-muted hover:text-spatial-red transition-opacity ml-1"
+                              title="Delete conversation"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
 
-              {conversations.length === 0 && (
-                <div className="px-2.5 py-4 text-xs text-spatial-muted leading-relaxed">
-                  Conversations save locally and index automatically with SQLite FTS5.
+              {filteredByMode.length === 0 && (
+                <div className="px-2.5 py-3 text-xs text-spatial-muted leading-relaxed">
+                  {isVoiceView
+                    ? 'No saved Voice Studio sessions yet.'
+                    : 'No saved chats yet. They index locally with SQLite FTS5.'}
                 </div>
               )}
             </>
           )}
         </div>
       )}
-
-      {/* Quick Workspace Module Links (keeps Header clean while surfacing all Batch 1-11 tools) */}
-      <div className="pt-2 border-t border-[var(--spatial-border)] flex flex-col gap-1 shrink-0">
-        {([
-          { id: 'today', label: 'Today Overview', icon: LayoutDashboard },
-          { id: 'chat', label: 'Chat & Revisions', icon: MessageSquare },
-          { id: 'voice', label: 'Voice Studio', icon: AudioLines },
-          { id: 'projects', label: 'Projects & Files', icon: FolderKanban },
-          { id: 'research', label: 'Research Sources', icon: Globe },
-          { id: 'actions', label: 'Actions & Routines', icon: History },
-          { id: 'settings', label: 'Settings', icon: Settings },
-        ] as const).map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id || (item.id === 'projects' && activeTab === 'discovery');
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectTab(item.id)}
-              title={item.label}
-              className={`w-full px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-2 transition-colors ${
-                isCollapsed ? 'justify-center px-0' : ''
-              } ${
-                active
-                  ? 'bg-spatial-ink text-spatial-inv font-medium'
-                  : 'text-spatial-muted hover:bg-[var(--spatial-soft)] hover:text-spatial-ink'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              {!isCollapsed && <span className="truncate">{item.label}</span>}
-            </button>
-          );
-        })}
-      </div>
     </aside>
   );
 };

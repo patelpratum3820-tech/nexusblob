@@ -132,11 +132,11 @@
         justify-content: stretch;
       }
 
-      /* Compact Floating Spatial Glass Orb (84x84 window -> 76x76 visible sphere) */
-      .orb-btn {
+      /* Compact Floating Orb (used ONLY inside expanded menu header as .compact-mini) */
+      .orb-btn.compact-mini {
         position: relative;
-        width: 76px;
-        height: 76px;
+        width: 34px;
+        height: 34px;
         border-radius: 999px;
         border: 1.5px solid var(--orb-border);
         background: var(--orb-bg);
@@ -144,37 +144,25 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        cursor: grab;
+        cursor: pointer;
         flex-shrink: 0;
         outline: none;
-        transition:
-          transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-          opacity 220ms ease-out;
-        animation: orb-idle-breathe 4s ease-in-out infinite;
+        animation: none;
       }
-      .orb-btn:hover {
-        transform: scale(1.04);
+      .orb-btn.compact-mini:hover {
         border-color: var(--orb-border-hover);
       }
-      .orb-btn:active,
-      .orb-btn.dragging {
-        cursor: grabbing;
-        transform: scale(0.97);
-      }
-      .orb-btn.listening {
-        border-color: var(--ring-color);
-        animation: orb-active-pulse 520ms ease-in-out infinite alternate;
-      }
-      .orb-btn.thinking {
+      .orb-btn.compact-mini.listening {
         border-color: var(--ring-color);
       }
-      .orb-btn.speaking {
+      .orb-btn.compact-mini.thinking {
+        border-color: var(--ring-color);
+      }
+      .orb-btn.compact-mini.speaking {
         border-color: rgba(16, 185, 129, 0.85);
-        animation: orb-active-pulse 460ms ease-in-out infinite alternate;
       }
-      .orb-btn.error {
+      .orb-btn.compact-mini.error {
         border-color: rgba(244, 63, 94, 0.8);
-        animation: none;
       }
 
       /* Subtle rim sheen rotating strictly during active thinking/capturing state */
@@ -188,7 +176,7 @@
         pointer-events: none;
         transition: opacity 200ms ease-out;
       }
-      .orb-btn.thinking .orb-ring {
+      .orb-btn.compact-mini.thinking .orb-ring {
         opacity: 1;
         animation: orb-think-spin 600ms linear infinite;
       }
@@ -220,10 +208,10 @@
       .eye.blink {
         transform: scaleY(0.1);
       }
-      .orb-btn.curious .eye {
+      .orb-btn.compact-mini.curious .eye {
         transform: scaleY(1.12);
       }
-      .orb-btn.thinking .eye {
+      .orb-btn.compact-mini.thinking .eye {
         transform: scaleY(0.62);
       }
 
@@ -652,6 +640,114 @@
         to { opacity: 1; transform: scale(1); }
       }
 
+      .island-pill {
+        position: relative;
+        width: 100%;
+        height: 52px;
+        padding: 0 7px 0 8px;
+        border-radius: 999px;
+        background: #0c0e13;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          0 8px 22px rgba(0, 0, 0, 0.48);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: grab;
+        user-select: none;
+        outline: none;
+        overflow: hidden;
+        touch-action: none;
+        transform: none;
+        animation: none;
+        transition: border-color 160ms ease, box-shadow 160ms ease;
+      }
+      .island-pill:active,
+      .island-pill.dragging {
+        cursor: grabbing;
+        transform: none;
+      }
+      .island-pill:hover {
+        border-color: rgba(125, 211, 252, 0.38);
+      }
+      .island-pill.listening {
+        border-color: rgba(56, 189, 248, 0.78);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.14),
+          0 0 0 1px rgba(56, 189, 248, 0.35),
+          0 10px 28px rgba(0, 0, 0, 0.5);
+      }
+      .island-pill.thinking {
+        border-color: rgba(125, 211, 252, 0.55);
+      }
+      .island-eyes-pill {
+        width: 44px;
+        height: 30px;
+        flex-shrink: 0;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .island-eyes-pill .eyes {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .island-eyes-pill .eye {
+        width: 9px;
+        height: 6px;
+        border-radius: 999px;
+        background: #f8fafc;
+        box-shadow: 0 0 8px rgba(224, 242, 254, 0.85), 0 0 14px rgba(56, 189, 248, 0.45);
+      }
+      .island-wave-canvas {
+        width: 72px;
+        height: 28px;
+        flex-shrink: 0;
+        display: block;
+      }
+      .island-status {
+        flex: 1;
+        min-width: 0;
+        font-size: 12px;
+        font-weight: 500;
+        color: #e5e7eb;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        letter-spacing: -0.01em;
+      }
+      .island-icon-btn {
+        width: 34px;
+        height: 34px;
+        flex-shrink: 0;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.07);
+        color: #e5e7eb;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+        transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      }
+      .island-icon-btn:hover {
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(255, 255, 255, 0.22);
+      }
+      .island-icon-btn.active {
+        background: rgba(56, 189, 248, 0.22);
+        border-color: rgba(56, 189, 248, 0.65);
+        color: #7dd3fc;
+      }
+      .island-pill .orb-ring {
+        display: none;
+      }
       @media (prefers-reduced-motion: reduce) {
         .orb-btn,
         .orb-btn.listening,
@@ -672,20 +768,51 @@
   </head>
   <body>
     <div id="shell" class="shell">
-      <!-- Collapsed 84x84 Compact Dark-Glass Orb -->
-      <button
+      <!-- Collapsed Dynamic Island Pill -->
+      <div
         id="orbBtn"
-        class="orb-btn"
-        type="button"
-        title="Click for menu · Double-click for NEXUS Chat · Drag to move"
-        aria-label="NEXUS Floating Mini Blob"
+        class="orb-btn island-pill"
+        role="button"
+        tabindex="0"
+        title="Click to expand · Double-click for NexusBlob · Drag to move"
+        aria-label="NexusBlob Floating Mini Blob"
       >
         <span class="orb-ring" aria-hidden="true"></span>
-        <span id="eyesWrap" class="eyes">
-          <span class="eye"></span>
-          <span class="eye"></span>
-        </span>
-      </button>
+        <div class="island-eyes-pill" aria-hidden="true">
+          <span id="eyesWrap" class="eyes">
+            <span class="eye"></span>
+            <span class="eye"></span>
+          </span>
+        </div>
+        <canvas id="islandWaveCanvas" class="island-wave-canvas" width="144" height="56" aria-hidden="true"></canvas>
+        <span id="islandStatusText" class="island-status">Ready · Alt+V</span>
+        <button
+          id="islandPauseBtn"
+          class="island-icon-btn"
+          type="button"
+          title="Stop listening or open menu"
+          aria-label="Pause or Menu"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+            <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+          </svg>
+        </button>
+        <button
+          id="islandMicBtn"
+          class="island-icon-btn"
+          type="button"
+          title="Push-to-Talk voice (Alt+V)"
+          aria-label="Push to Talk"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+            <path d="M5 11a7 7 0 0 0 14 0"></path>
+            <line x1="12" y1="18" x2="12" y2="21"></line>
+            <line x1="8.5" y1="21" x2="15.5" y2="21"></line>
+          </svg>
+        </button>
+      </div>
 
       <!-- Expanded Dark-Glass Menu / Screen Capture Card -->
       <div id="menuCard" class="menu-card" role="dialog" aria-label="MINI BLOB Menu">

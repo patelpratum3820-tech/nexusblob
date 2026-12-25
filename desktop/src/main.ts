@@ -797,7 +797,17 @@ async function enterMainMode(): Promise<void> {
     if (!mainWindow.isVisible()) {
       mainWindow.show();
     }
+    // Windows 11 blocks background windows from stealing focus with .focus() alone.
+    // Briefly raise always-on-top + app.focus({ steal: true }) so global shortcuts always bring NexusBlob to front.
+    try {
+      app.focus({ steal: true });
+    } catch {
+      // Ignore on unsupported platforms
+    }
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.moveTop();
     mainWindow.focus();
+    mainWindow.setAlwaysOnTop(false);
   } else {
     await createMainWindow();
   }
@@ -1065,7 +1075,7 @@ function createTray(): void {
     console.warn('[Main] System tray unavailable in current session:', err);
     return;
   }
-  tray.setToolTip('NexusBlob Personal AI Workspace (Alt+Space to toggle Mini Blob)');
+  tray.setToolTip('NexusBlob AI (Alt+N to Open, Alt+V for Voice)');
   tray.setContextMenu(buildTrayMenu());
   tray.on('double-click', () => {
     void enterMainMode();
@@ -2321,30 +2331,72 @@ app.whenReady().then(async () => {
   screen.on('display-removed', reclampFloatingCompanionIfOpen);
   screen.on('display-metrics-changed', reclampFloatingCompanionIfOpen);
 
-  // Global hotkey Alt+Space toggles cleanly between Mini Dynamic Island & Main Window
-  try {
-    globalShortcut.register('Alt+Space', () => {
-      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
-        void enterMiniMode();
+  // Global 2-key hotkey Alt+N opens/focuses NexusBlob (Alt+Space is also tried as optional alias,
+  // though Windows reserves Alt+Space for the window system menu on many systems).
+  const toggleOpenOrMini = () => {
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible() &&
+      !mainWindow.isMinimized() &&
+      mainWindow.isFocused()
+    ) {
+      void enterMiniMode();
+    } else {
+      void enterMainMode();
+    }
+  };
+
+  const openShortcutsRegistered: string[] = [];
+  for (const openKey of ['Alt+N', 'Alt+Space']) {
+    try {
+      const ok = globalShortcut.register(openKey, toggleOpenOrMini);
+      if (ok) {
+        openShortcutsRegistered.push(openKey);
+        console.log(`[Main] Global open shortcut registered: ${openKey}`);
       } else {
-        void enterMainMode();
+        console.warn(`[Main] Global shortcut ${openKey} could not be registered (already reserved by OS/app).`);
       }
-    });
-  } catch (err) {
-    console.warn('[Main] Could not register Alt+Space shortcut:', err);
+    } catch (err) {
+      console.warn(`[Main] Could not register ${openKey} shortcut:`, err);
+    }
   }
 
-  // Global hotkey Alt+Shift+V triggers Push-to-Talk voice toggle in the active NEXUS window
-  try {
-    globalShortcut.register('Alt+Shift+V', () => {
-      if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
-        companionWindow.webContents.send('companion:state-update', { type: 'voice_ptt_trigger' });
-      } else if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('companion:state-update', { type: 'voice_ptt_trigger' });
+  // Global 2-key hotkey Alt+V (and Alt+Shift+V alias) opens MINI BLOB and toggles Push-to-Talk voice
+  // right over whatever app you are using (without forcing the full main window open).
+  const triggerGlobalVoiceShortcut = () => {
+    void showFloatingCompanion().then(() => {
+      const sendTrigger = () => {
+        if (companionWindow && !companionWindow.isDestroyed()) {
+          companionWindow.webContents.send('companion:state-update', { type: 'voice_ptt_trigger' });
+        }
+      };
+      if (companionWindow && !companionWindow.isDestroyed() && companionWindow.webContents.isLoading()) {
+        companionWindow.webContents.once('did-finish-load', sendTrigger);
+      } else {
+        setTimeout(sendTrigger, 120);
       }
     });
-  } catch (err) {
-    console.warn('[Main] Could not register Alt+Shift+V shortcut:', err);
+  };
+
+  const voiceShortcutsRegistered: string[] = [];
+  for (const voiceKey of ['Alt+V', 'Alt+Shift+V']) {
+    try {
+      const ok = globalShortcut.register(voiceKey, triggerGlobalVoiceShortcut);
+      if (ok) {
+        voiceShortcutsRegistered.push(voiceKey);
+        console.log(`[Main] Global voice shortcut registered: ${voiceKey}`);
+      } else {
+        console.warn(`[Main] Global shortcut ${voiceKey} is already in use by another app.`);
+      }
+    } catch (err) {
+      console.warn(`[Main] Could not register ${voiceKey} shortcut:`, err);
+    }
+  }
+  if (tray) {
+    const openLabel = openShortcutsRegistered.length > 0 ? openShortcutsRegistered.join(' / ') : 'Unavailable';
+    const voiceLabel = voiceShortcutsRegistered.length > 0 ? voiceShortcutsRegistered.join(' / ') : 'Unavailable';
+    tray.setToolTip(`NexusBlob AI (Open: ${openLabel} | Voice: ${voiceLabel})`);
   }
 
   app.on('activate', () => {

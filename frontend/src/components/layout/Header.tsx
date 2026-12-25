@@ -47,7 +47,6 @@ const NAV_ITEMS: { id: NavigationTab; label: string }[] = [
   { id: 'today', label: 'Today' },
   { id: 'chat', label: 'Chat' },
   { id: 'voice', label: 'Voice' },
-  { id: 'projects', label: 'Projects' },
   { id: 'settings', label: 'Settings' },
 ];
 

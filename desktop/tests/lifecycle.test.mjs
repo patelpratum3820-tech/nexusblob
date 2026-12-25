@@ -102,9 +102,10 @@ test('Mini Mode closes mainWindow cleanly, guards mid-generation, uses standalon
   const compRendererSrc = fs.readFileSync(path.join(desktopRoot, 'companionRenderer.js'), 'utf8');
   const compHtmlSrc = fs.readFileSync(path.join(desktopRoot, 'companion.html'), 'utf8');
   assert.ok(compRendererSrc.includes("'dblclick'") && compRendererSrc.includes("'open_main'"), 'Double-clicking Mini Blob must open/focus NEXUS chat');
-  assert.equal(compRendererSrc.includes('/api/ai/chat'), false, 'Phase 1 companion must not call /api/ai/chat');
+  assert.ok(compRendererSrc.includes('/api/ai/chat'), 'MINI BLOB must support conversational AI chat replies');
   assert.equal(compRendererSrc.includes('desktopCapturer'), false, 'Phase 1 companion must not capture screens');
-  assert.equal(compRendererSrc.includes('getUserMedia'), false, 'Phase 1 companion must not access camera/mic');
+  assert.ok(compRendererSrc.includes('voice_ptt_trigger'), 'MINI BLOB must handle Alt+V Push-to-Talk trigger');
+  assert.equal(compRendererSrc.includes('video:'), false, 'MINI BLOB must never request camera video');
   assert.equal(compRendererSrc.includes('getDisplayMedia'), false, 'Phase 1 companion must not capture display');
   assert.ok(compRendererSrc.includes('DRAG_THRESHOLD_PX') && compRendererSrc.includes('startWinX + totalDx'), 'Drag must use threshold + absolute anchor position');
   assert.ok(compRendererSrc.includes('CLICK_DISAMBIGUATION_MS') && compRendererSrc.includes('visibilitychange'), 'Must disambiguate clicks and pause on hidden');
@@ -112,8 +113,8 @@ test('Mini Mode closes mainWindow cleanly, guards mid-generation, uses standalon
 });
 
 test('Phase 1 MINI BLOB clamps multi-monitor bounds, persists state, and preserves OFF shortcut & conflict safety', () => {
-  assert.equal(DEFAULT_COMPANION_WIDTH, 84);
-  assert.equal(DEFAULT_COMPANION_HEIGHT, 84);
+  assert.equal(DEFAULT_COMPANION_WIDTH, 336);
+  assert.equal(DEFAULT_COMPANION_HEIGHT, 60);
   const mainSrc = fs.readFileSync(path.join(desktopRoot, 'src', 'main.ts'), 'utf8');
   assert.equal(mainSrc.includes('Math.max(272'), false, 'companion:resize must not hardcode 272px min width');
   const primary = { x: 0, y: 0, width: 1920, height: 1040 };

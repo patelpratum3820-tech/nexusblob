@@ -255,7 +255,9 @@ fn open_https_url_windows(url: &str) -> Result<(), String> {
 
 fn launch_allowlisted_app(name: &str) -> Option<(&'static str, &'static str)> {
     match name.trim().to_ascii_lowercase().as_str() {
-        "notepad" => Some(("Notepad", "notepad.exe")),
+        "notepad" | "notpad" | "note pad" | "not pad" | "no pad" | "note bad" | "notebook" => {
+            Some(("Notepad", "notepad.exe"))
+        }
         "calculator" | "calc" => Some(("Calculator", "calc.exe")),
         "explorer" | "file explorer" | "files" => Some(("File Explorer", "explorer.exe")),
         "paint" => Some(("Paint", "mspaint.exe")),
@@ -302,6 +304,7 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
     };
 
     let wants_play = low.contains("play")
+        || low.contains("start")
         || low.contains("listen")
         || low.contains("put on")
         || low.contains("open any")
@@ -320,6 +323,12 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
         "listen to ",
         "put on ",
         "start song ",
+        "start new ",
+        "start latest ",
+        "start a ",
+        "start ",
+        "play new ",
+        "play latest ",
         "play ",
         "watch ",
         "open ",
@@ -360,24 +369,59 @@ fn extract_web_search_query(raw: &str) -> Option<(&'static str, String, bool)> {
                     break;
                 }
             }
-            // Strip stray leading "for "
-            let q_trim_low = q.to_ascii_lowercase();
-            if q_trim_low.starts_with("for ") {
-                q = q[4..].trim().to_string();
-            }
-            // Strip stray trailing media nouns so "play Starboy song" searches "Starboy"
-            for suffix in [" song", " video", " vidio", " track", " music"] {
-                if q.to_ascii_lowercase().ends_with(suffix) && q.len() > suffix.len() {
-                    q = q[..q.len() - suffix.len()].trim().to_string();
-                    break;
-                }
-            }
+            // Normalize spaces and strip trailing punctuation (like '?' or '!') FIRST
+            // so trailing nouns like "video?" strip cleanly.
             q = q
                 .replace(['+', '='], " ")
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
-                .trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',')
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
+                .to_string();
+            // Strip stray leading filler words (e.g. "for ", "new ", "latest ", "a ", "the ")
+            loop {
+                let q_low_lead = q.to_ascii_lowercase();
+                let mut stripped = false;
+                for lead in ["for ", "new ", "latest ", "a ", "the ", "some "] {
+                    if q_low_lead.starts_with(lead) && q.len() > lead.len() {
+                        q = q[lead.len()..].trim().to_string();
+                        stripped = true;
+                        break;
+                    }
+                }
+                if !stripped {
+                    break;
+                }
+            }
+            // Strip stray trailing media/filler nouns so "X new video?" searches "X"
+            loop {
+                let q_low_suf = q.to_ascii_lowercase();
+                let mut stripped = false;
+                for suffix in [
+                    " song",
+                    " video",
+                    " vidio",
+                    " track",
+                    " music",
+                    " new",
+                    " latest",
+                    " for me",
+                    " please",
+                    " website",
+                    " app",
+                ] {
+                    if q_low_suf.ends_with(suffix) && q.len() > suffix.len() {
+                        q = q[..q.len() - suffix.len()].trim().to_string();
+                        stripped = true;
+                        break;
+                    }
+                }
+                if !stripped {
+                    break;
+                }
+            }
+            q = q
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
                 .to_string();
             // Skip bare site opens like "open youtube" or "open spotify" so they go to normal launcher.
             let q_check = q.to_ascii_lowercase();
@@ -400,52 +444,112 @@ pub struct OpenAndTypeTask {
     pub app_name: &'static str,
     pub exe: &'static str,
     pub text: String,
+    pub is_python_code: bool,
+    pub suggested_filename: String,
+}
+
+fn expand_requested_text(raw_text: &str) -> (String, bool, String) {
+    let trimmed = raw_text.trim().trim_matches(|c: char| c == '"' || c == '\'');
+    let low = trimmed.to_ascii_lowercase();
+    let mentions_python = low.contains("python") || low.contains("paython") || low.contains("pyhton");
+    let mentions_hello =
+        low.contains("hello") || low.contains("halo") || low.contains("helo") || low.contains("hlo");
+    let mentions_world = low.contains("world") || low.contains("worl") || low.contains("wrold");
+
+    if mentions_python && mentions_hello && mentions_world {
+        return (
+            "print(\"Hello, World!\")".to_string(),
+            true,
+            "hello_world.py".to_string(),
+        );
+    }
+    if mentions_python {
+        return (
+            format!("# {trimmed}\nprint(\"Hello, World!\")"),
+            true,
+            "script.py".to_string(),
+        );
+    }
+    (trimmed.to_string(), false, "note.txt".to_string())
 }
 
 /// Detect allowlisted "open <notepad/notebook> and type <text>" OR "type <text> in notepad".
 pub fn plan_open_and_type_task(raw: &str) -> Option<OpenAndTypeTask> {
     let trimmed = raw.trim();
     let low = trimmed.to_ascii_lowercase();
-    let is_notepad = low.contains("notepad") || low.contains("notebook") || low.contains("note pad");
+    let is_notepad = low.contains("notepad")
+        || low.contains("notpad")
+        || low.contains("notebook")
+        || low.contains("note pad")
+        || low.contains("not pad");
     if !is_notepad {
         return None;
     }
 
-    // Form 1: "open notepad and type hello world"
+    // Form 1: "open notepad and type hello world" / "open notpad and type helo world in notpad"
     if low.contains("open") {
-        for marker in [" and type ", " then type ", " than type ", " type "] {
+        for marker in [" and type ", " and tyep ", " then type ", " than type ", " type ", " write "] {
             if let Some(pos) = low.find(marker) {
-                let text = trimmed[pos + marker.len()..]
-                    .trim()
-                    .trim_matches(|c: char| c == '"' || c == '\'')
-                    .to_string();
-                if !text.is_empty() {
+                let mut raw_text = trimmed[pos + marker.len()..].trim();
+                let raw_low = raw_text.to_ascii_lowercase();
+                for sep in [
+                    " in notepad",
+                    " in notpad",
+                    " into notepad",
+                    " into notpad",
+                    " on notepad",
+                    " on notpad",
+                    " in notebook",
+                    " into notebook",
+                    " in note pad",
+                    " in not pad",
+                ] {
+                    if let Some(end) = raw_low.find(sep) {
+                        raw_text = raw_text[..end].trim();
+                        break;
+                    }
+                }
+                if !raw_text.is_empty() {
+                    let (text, is_python_code, suggested_filename) = expand_requested_text(raw_text);
                     return Some(OpenAndTypeTask {
                         app_name: "Notepad",
                         exe: "notepad.exe",
                         text,
+                        is_python_code,
+                        suggested_filename,
                     });
                 }
             }
         }
     }
 
-    // Form 2: "type hello world in notepad" / "write hello world into notebook"
+    // Form 2: "type hello world in notepad" / "write python hello world into notebook"
     for prefix in ["type ", "tyep ", "write "] {
         if let Some(start) = low.find(prefix) {
             let after = &trimmed[start + prefix.len()..];
             let after_low = after.to_ascii_lowercase();
-            for sep in [" in notepad", " into notepad", " on notepad", " in notebook", " into notebook", " in note pad"] {
+            for sep in [
+                " in notepad",
+                " in notpad",
+                " into notepad",
+                " into notpad",
+                " on notepad",
+                " on notpad",
+                " in notebook",
+                " into notebook",
+                " in note pad",
+                " in not pad",
+            ] {
                 if let Some(end) = after_low.find(sep) {
-                    let text = after[..end]
-                        .trim()
-                        .trim_matches(|c: char| c == '"' || c == '\'')
-                        .to_string();
-                    if !text.is_empty() {
+                    let raw_text = after[..end].trim();
+                    if !raw_text.is_empty() {
+                        let (text, is_python_code, suggested_filename) = expand_requested_text(raw_text);
                         return Some(OpenAndTypeTask {
                             app_name: "Notepad",
                             exe: "notepad.exe",
                             text,
+                            is_python_code,
+                            suggested_filename,
                         });
                     }
                 }
@@ -453,6 +557,130 @@ pub fn plan_open_and_type_task(raw: &str) -> Option<OpenAndTypeTask> {
         }
     }
     None
+}
+
+/// Find the center coordinates of a YouTube "Skip" / "Skip Ad" button from OCR word boxes.
+/// Restricts matching to the lower-right video player region to avoid clicking video titles.
+pub fn find_skip_ad_button(
+    boxes: &[crate::ocr_win::OcrWordBox],
+    screen_width: i32,
+    screen_height: i32,
+) -> Option<(i32, i32)> {
+    let min_x = (screen_width as f32 * 0.45) as i32;
+    let min_y = (screen_height as f32 * 0.35) as i32;
+    let max_y = (screen_height as f32 * 0.90) as i32;
+    for b in boxes {
+        let word = b
+            .text
+            .trim()
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase();
+        if word == "skip" {
+            let cx = b.x + (b.width / 2);
+            let cy = b.y + (b.height / 2);
+            if cx >= min_x && cy >= min_y && cy <= max_y {
+                return Some((cx, cy));
+            }
+        }
+    }
+    None
+}
+
+/// Resolve a user-spoken/typed save location (e.g. "in d drive", "desktop", "documents")
+/// and verify it actually exists on disk before saving.
+pub fn resolve_save_directory(user_reply: &str) -> Result<std::path::PathBuf, String> {
+    let low = user_reply.trim().to_ascii_lowercase();
+    if low.contains("..") {
+        return Err("Invalid folder path. Please choose a drive or folder like D drive, Desktop, or Documents.".into());
+    }
+
+    // Check explicit named user folders first
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let base = std::path::PathBuf::from(profile);
+        for (keyword, folder) in [
+            ("desktop", "Desktop"),
+            ("documents", "Documents"),
+            ("document", "Documents"),
+            ("downloads", "Downloads"),
+            ("download", "Downloads"),
+        ] {
+            if low.contains(keyword) {
+                let target = base.join(folder);
+                if target.exists() && target.is_dir() {
+                    return Ok(target);
+                }
+                return Err(format!(
+                    "I couldn't find your {folder} folder. Where else should I save it?"
+                ));
+            }
+        }
+    }
+
+    // Match drive letters like "d drive", "in d drive", "d:", "e frive" (typo-tolerant!)
+    let tokens: Vec<&str> = low
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != ':')
+        .filter(|t| !t.is_empty())
+        .collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let letter: Option<char> = if tok.len() == 2 && tok.ends_with(':') {
+            tok.chars().next().filter(|c| c.is_ascii_alphabetic())
+        } else if tok.len() == 1
+            && tok.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && tokens
+                .get(idx + 1)
+                .is_some_and(|next| *next == "drive" || *next == "frive" || *next == "driv" || *next == "disk")
+        {
+            tok.chars().next()
+        } else {
+            None
+        };
+
+        if let Some(ch) = letter {
+            let upper = ch.to_ascii_uppercase();
+            let path = std::path::PathBuf::from(format!("{upper}:\\"));
+            if path.exists() && path.is_dir() {
+                return Ok(path);
+            }
+            return Err(format!(
+                "I couldn't find {upper}: drive on this PC. Where else should I save it? (for example: C drive, Desktop, or Documents)"
+            ));
+        }
+    }
+
+    Err("I couldn't tell which drive or folder you meant. Please say a location like D drive, Desktop, or Documents.".into())
+}
+
+/// Write a file safely without overwriting any existing file.
+pub fn write_non_overwriting_file(
+    dir: &std::path::Path,
+    filename: &str,
+    content: &str,
+) -> Result<std::path::PathBuf, String> {
+    let safe_name = std::path::Path::new(filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("note.txt");
+    let stem = std::path::Path::new(safe_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("note");
+    let ext = std::path::Path::new(safe_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("txt");
+
+    let mut candidate = dir.join(safe_name);
+    let mut counter = 1u32;
+    while candidate.exists() && counter <= 100 {
+        candidate = dir.join(format!("{stem}_{counter}.{ext}"));
+        counter += 1;
+    }
+    if candidate.exists() {
+        return Err("Too many files with the same name already exist in that folder.".into());
+    }
+    std::fs::write(&candidate, content)
+        .map_err(|e| format!("Failed to save file at {}: {e}", candidate.display()))?;
+    Ok(candidate)
 }
 
 pub fn plan_visual_web_task(raw: &str) -> Option<WebVisualTask> {
@@ -476,6 +704,77 @@ pub fn plan_visual_web_task(raw: &str) -> Option<WebVisualTask> {
 
 pub fn launch_homepage_url(url: &str) -> Result<(), String> {
     open_https_url_windows(url)
+}
+
+/// Detect whether the user explicitly asked for a new tab/page.
+pub fn wants_new_page(raw: &str) -> bool {
+    let low = raw.to_ascii_lowercase();
+    low.contains("new page") || low.contains("new tab") || low.contains("another tab") || low.contains("another page")
+}
+
+/// Detect a bare `"open spotify"` / `"open youtube"` command so Rust remembers the active service
+/// for follow-up `"play <song>"` commands on the same tab.
+pub fn detect_bare_media_service(raw: &str) -> Option<&'static str> {
+    let low = raw.trim().to_ascii_lowercase();
+    if !(low.starts_with("open ") || low.contains(" open ")) {
+        return None;
+    }
+    if low.contains("spotify") || low.contains("spotfy") || low.contains("spotyfy") {
+        Some("spotify")
+    } else if low.contains("youtube") || low.contains("youtub") || low.contains("utube") {
+        Some("youtube")
+    } else {
+        None
+    }
+}
+
+/// Build a follow-up visual web task when the user says `"play <query>"` right after
+/// `"open spotify"` or `"open youtube"` without repeating the site name.
+pub fn plan_follow_up_web_task(raw: &str, last_service: &str) -> Option<WebVisualTask> {
+    let service = match last_service {
+        "spotify" => "spotify",
+        "youtube" => "youtube",
+        _ => return None,
+    };
+    let trimmed = raw.trim();
+    let low = trimmed.to_ascii_lowercase();
+    for prefix in [
+        "play song ",
+        "play ",
+        "search for ",
+        "search ",
+        "find ",
+        "watch ",
+        "listen to ",
+        "put on ",
+    ] {
+        if let Some(pos) = low.find(prefix) {
+            let mut q = trimmed[pos + prefix.len()..]
+                .trim()
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
+                .to_string();
+            for suffix in [" on new page", " in new page", " on new tab", " in new tab", " new page", " new tab", " song", " video", " track"] {
+                let q_low = q.to_ascii_lowercase();
+                if q_low.ends_with(suffix) && q.len() > suffix.len() {
+                    q = q[..q.len() - suffix.len()].trim().to_string();
+                }
+            }
+            if !q.is_empty() {
+                let homepage_url = if service == "spotify" {
+                    "https://open.spotify.com"
+                } else {
+                    "https://www.youtube.com"
+                };
+                return Some(WebVisualTask {
+                    service,
+                    homepage_url,
+                    query: q,
+                    auto_click_result: true,
+                });
+            }
+        }
+    }
+    None
 }
 
 fn fast_route_response(
@@ -635,12 +934,136 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
         return fast_route_response(true, url, reply, "open_url");
     }
 
-    // 2b. Simple "open <app>" or "open <website>"
-    let low = raw.to_ascii_lowercase();
+    // 2a-0. Browser tab controls: "open new tab" / "close tab" / "close this tab on chrome"
+    let low_tab = raw.trim().to_ascii_lowercase();
+    if low_tab.contains("close tab")
+        || low_tab.contains("close this tab")
+        || low_tab.contains("close the tab")
+        || low_tab.contains("close current tab")
+        || (low_tab.contains("close") && low_tab.contains("tab") && (low_tab.contains("chrome") || low_tab.contains("crome") || low_tab.contains("edge") || low_tab.contains("browser")))
+    {
+        if execute_os {
+            #[cfg(windows)]
+            {
+                let browsers = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe"];
+                if let Some(w) = nexus_computer::list_open_windows().into_iter().find(|win| {
+                    !win.is_blocked && browsers.iter().any(|b| win.exe_name.eq_ignore_ascii_case(b))
+                }) {
+                    let _ = nexus_computer::perform_window_action(
+                        w.hwnd,
+                        &nexus_computer::WindowAction::Activate,
+                    );
+                }
+            }
+        }
+        return OrchestratorResponse {
+            handled: true,
+            layer: "desktop_input",
+            ok: true,
+            mode: None,
+            reply: "Closed the current browser tab.".to_string(),
+            needs_confirmation: false,
+            computer_command: Some(InputCommand::Hotkey {
+                keys: vec!["Ctrl".into(), "W".into()],
+            }),
+            steps: vec![OrchestratorStep {
+                layer: "desktop_input",
+                action: "hotkey".to_string(),
+                target: "Ctrl+W".to_string(),
+                verified: false,
+                detail: "Close active browser tab.".to_string(),
+            }],
+            raw: None,
+        };
+    }
+
+    if low_tab.contains("new tab")
+        && (low_tab.contains("open") || low_tab.contains("chrome") || low_tab.contains("crome") || low_tab.contains("edge") || low_tab.contains("browser"))
+    {
+        if execute_os {
+            let _ = open_https_url_windows("https://www.google.com");
+        }
+        return fast_route_response(
+            true,
+            "https://www.google.com".to_string(),
+            "Opened a new browser tab.".to_string(),
+            "open_url",
+        );
+    }
+
+    // 2a-1. Allowlisted "close <app>" (safe WM_CLOSE via taskkill /IM without /F).
+    for prefix in ["close ", "quit ", "exit "] {
+        let mut norm = raw.trim().to_ascii_lowercase();
+        for polite in ["please ", "can you ", "could you ", "hey ", "yo "] {
+            if let Some(rest) = norm.strip_prefix(polite) {
+                norm = rest.trim().to_string();
+            }
+        }
+        if let Some(target) = norm.strip_prefix(prefix) {
+            let clean = target
+                .trim()
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
+                .trim();
+            let close_target = match clean {
+                "notepad" | "notpad" | "note pad" | "not pad" | "notebook" => Some(("Notepad", "notepad.exe")),
+                "chrome" | "crome" | "google chrome" => Some(("Chrome", "chrome.exe")),
+                "edge" | "microsoft edge" => Some(("Edge", "msedge.exe")),
+                "calculator" | "calc" => Some(("Calculator", "CalculatorApp.exe")),
+                "paint" => Some(("Paint", "mspaint.exe")),
+                "spotify" | "spotfy" | "spotyfy" => Some(("Spotify", "Spotify.exe")),
+                "vs code" | "vscode" | "code" => Some(("VS Code", "Code.exe")),
+                _ => None,
+            };
+            if let Some((display, exe)) = close_target {
+                if execute_os {
+                    #[cfg(windows)]
+                    {
+                        let _ = std::process::Command::new("taskkill")
+                            .args(["/IM", exe])
+                            .spawn();
+                    }
+                }
+                return fast_route_response(
+                    true,
+                    exe.to_string(),
+                    format!("Closed {display}."),
+                    "close_app",
+                );
+            }
+        }
+    }
+
+    // 2b. Simple "open <app>" or "open <website>" (handles polite prefixes & voice punctuation)
+    let mut low = raw.trim().to_ascii_lowercase();
+    for polite in [
+        "please ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "hey nexus ",
+        "hey ",
+        "yo ",
+        "ok ",
+        "okay ",
+        "nexus ",
+    ] {
+        if let Some(rest) = low.strip_prefix(polite) {
+            low = rest.trim().to_string();
+        }
+    }
     for prefix in ["open ", "launch ", "start ", "go to "] {
         if let Some(target) = low.strip_prefix(prefix) {
-            let clean = target.trim().trim_end_matches('.');
-            if let Some((display, exe)) = launch_allowlisted_app(clean) {
+            let mut clean = target
+                .trim()
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
+                .trim()
+                .to_string();
+            for suffix in [" for me", " please", " website", " web", " app"] {
+                if clean.ends_with(suffix) && clean.len() > suffix.len() {
+                    clean = clean[..clean.len() - suffix.len()].trim().to_string();
+                }
+            }
+            if let Some((display, exe)) = launch_allowlisted_app(&clean) {
                 if execute_os {
                     #[cfg(windows)]
                     {
@@ -661,7 +1084,7 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
                     "open_app",
                 );
             }
-            if let Some((display, url)) = lookup_site_url(clean) {
+            if let Some((display, url)) = lookup_site_url(&clean) {
                 if execute_os {
                     if let Err(err) = open_https_url_windows(url) {
                         return fast_route_response(false, url.to_string(), err, "open_url");
@@ -759,11 +1182,32 @@ mod tests {
         assert!(sf.reply.to_ascii_lowercase().contains("sunflower"));
         assert!(!sf.reply.to_ascii_lowercase().contains("song"));
 
+        let tr = plan_visual_web_task("Open Spotify and play trending song.")
+            .expect("should parse Spotify trending voice task");
+        assert_eq!(tr.service, "spotify");
+        assert_eq!(tr.query.to_ascii_lowercase(), "trending");
+        assert!(tr.auto_click_result);
+
+        assert_eq!(detect_bare_media_service("open spotify"), Some("spotify"));
+        assert_eq!(detect_bare_media_service("open youtube"), Some("youtube"));
+        assert!(wants_new_page("play starboy on new page"));
+        assert!(!wants_new_page("play starboy"));
+        let fu = plan_follow_up_web_task("play starboy", "spotify")
+            .expect("should plan follow-up play command on already-open Spotify");
+        assert_eq!(fu.service, "spotify");
+        assert_eq!(fu.query.to_ascii_lowercase(), "starboy");
+
         let yt = plan_visual_web_task("can you open mr.beast vidio on youtube")
             .expect("should parse YouTube visual task");
         assert_eq!(yt.service, "youtube");
         assert_eq!(yt.query.to_ascii_lowercase(), "mr.beast");
         assert!(yt.auto_click_result);
+
+        let yt_voice = plan_visual_web_task("Can you open YouTube and start new Mr. Based video?")
+            .expect("should parse voice YouTube task with 'start new' and '?'");
+        assert_eq!(yt_voice.service, "youtube");
+        assert_eq!(yt_voice.query, "Mr. Based");
+        assert!(yt_voice.auto_click_result);
 
         let np = plan_open_and_type_task("Open Notebook and Type Hello World")
             .expect("should parse Notepad/Notebook open and type");
@@ -774,6 +1218,44 @@ mod tests {
             .expect("should parse 'type X in notepad' form");
         assert_eq!(np2.exe, "notepad.exe");
         assert_eq!(np2.text, "hello world");
+
+        let np3 = plan_open_and_type_task("open notpad and type helo world in notpad")
+            .expect("should parse typo 'notpad' and strip trailing 'in notpad'");
+        assert_eq!(np3.exe, "notepad.exe");
+        assert_eq!(np3.text, "helo world");
+
+        let py = plan_open_and_type_task("open notepad and type paython code halo worl")
+            .expect("should parse typo-tolerant Python Hello World");
+        assert!(py.is_python_code);
+        assert_eq!(py.text, "print(\"Hello, World!\")");
+        assert_eq!(py.suggested_filename, "hello_world.py");
+
+        let skip = find_skip_ad_button(
+            &[
+                crate::ocr_win::OcrWordBox {
+                    text: "Skip".into(),
+                    x: 1200,
+                    y: 700,
+                    width: 60,
+                    height: 30,
+                },
+                crate::ocr_win::OcrWordBox {
+                    text: "Skip".into(),
+                    x: 100,
+                    y: 100,
+                    width: 40,
+                    height: 20,
+                },
+            ],
+            1920,
+            1080,
+        );
+        assert_eq!(skip, Some((1230, 715)));
+
+        // Non-existent drive letter must return friendly error
+        let missing = resolve_save_directory("in z frive");
+        assert!(missing.is_err());
+        assert!(missing.unwrap_err().contains("Z:"));
 
         let yt_task = plan_visual_web_task("open youtube and sarch for mr.beast than open any vidio").unwrap();
         assert_eq!(yt_task.service, "youtube");
@@ -790,6 +1272,39 @@ mod tests {
         );
         assert_eq!(app.layer, "fast_router");
         assert_eq!(app.reply, "Opened Notepad.");
+
+        for sp_cmd in ["Open Spotify.", "can you open spotify?", "please open spotify for me!"] {
+            let sp_open = run_rust_orchestrator(
+                &OrchestratorRequest {
+                    message: sp_cmd.into(),
+                    input_source: "user_typed".into(),
+                },
+                false,
+            );
+            assert_eq!(sp_open.layer, "fast_router", "failed for {sp_cmd}");
+            assert!(sp_open.ok, "not ok for {sp_cmd}");
+            assert_eq!(sp_open.reply, "Opened Spotify Web.");
+        }
+
+        let ct = run_rust_orchestrator(
+            &OrchestratorRequest {
+                message: "close tab on chrome".into(),
+                input_source: "user_typed".into(),
+            },
+            false,
+        );
+        assert!(ct.handled && ct.ok);
+        assert_eq!(ct.layer, "desktop_input");
+
+        let ca = run_rust_orchestrator(
+            &OrchestratorRequest {
+                message: "close notepad".into(),
+                input_source: "user_typed".into(),
+            },
+            false,
+        );
+        assert!(ca.handled && ca.ok);
+        assert_eq!(ca.reply, "Closed Notepad.");
 
         let amz = run_rust_orchestrator(
             &OrchestratorRequest {

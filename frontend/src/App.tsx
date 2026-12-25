@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
 import { InfoPanel } from './components/layout/InfoPanel';
@@ -88,6 +88,8 @@ export const App: React.FC = () => {
   const { theme, setTheme, toggleTheme } = useThemeMode();
 
   const [activeTab, setActiveTab] = useState<NavigationTab>('today');
+  const activeTabRef = useRef<NavigationTab>('today');
+  activeTabRef.current = activeTab;
   const [showIntro, setShowIntro] = useState<boolean>(() => {
     try {
       if (typeof window !== 'undefined' && window.location?.search?.includes('skipIntro=1')) return false;
@@ -118,6 +120,7 @@ export const App: React.FC = () => {
   const [isBusy, setIsBusy] = useState(false);
   const [pendingExternalPrompt, setPendingExternalPrompt] = useState<string | null>(null);
   const [autoSendExternalPrompt, setAutoSendExternalPrompt] = useState<boolean>(false);
+  const [autoStartVoicePtt, setAutoStartVoicePtt] = useState<boolean>(false);
   const [attachedScreenContext, setAttachedScreenContext] = useState<ScreenContextHandoff | null>(null);
 
   const [metrics, setMetrics] = useState<ResourceMetrics>({
@@ -212,6 +215,11 @@ export const App: React.FC = () => {
       } else if (payload?.type === 'screen_context_handoff' && payload?.context) {
         setAttachedScreenContext(payload.context as ScreenContextHandoff);
         setActiveTab('chat');
+      } else if (payload?.type === 'voice_ptt_trigger') {
+        if (activeTabRef.current !== 'chat' && activeTabRef.current !== 'voice') {
+          setAutoStartVoicePtt(true);
+          setActiveTab('voice');
+        }
       }
     });
     return () => {
@@ -406,12 +414,18 @@ export const App: React.FC = () => {
                   }
                   setActiveTab('chat');
                 }}
+                onOpenVoiceAutoStart={() => {
+                  setAutoStartVoicePtt(true);
+                  setActiveTab('voice');
+                }}
                 onOpenTab={setActiveTab}
               />
             )}
 
             {activeTab === 'voice' && (
               <VoiceStudioView
+                autoStartRecording={autoStartVoicePtt}
+                onAutoStartConsumed={() => setAutoStartVoicePtt(false)}
                 onSendToChat={(text) => {
                   setPendingExternalPrompt(text);
                   setAutoSendExternalPrompt(false);

@@ -110,9 +110,11 @@ test('ActionLogView renders audit header, ProjectList, Header, and SettingsView 
   );
   assert.ok(headerHtml.includes('NexusBlob'), 'Header should display NexusBlob brand');
   assert.ok(headerHtml.includes('Today'), 'Header should include Today tab');
+  assert.ok(headerHtml.includes('Chat'), 'Header should include Chat tab');
   assert.ok(headerHtml.includes('Voice'), 'Header should include Voice tab');
+  assert.ok(headerHtml.includes('Settings'), 'Header should include Settings tab');
   assert.ok(headerHtml.includes('Auto'), 'Header should display Auto routing toggle');
-  assert.ok(headerHtml.includes('Projects'), 'Header should keep Projects tab');
+  assert.equal(headerHtml.includes('>Projects<'), false, 'Header should not include removed Projects tab');
   assert.equal(headerHtml.includes('>Research<'), false, 'Header should not clutter top nav with Research');
   assert.equal(headerHtml.includes('>Actions<'), false, 'Header should not clutter top nav with Actions');
   assert.equal(headerHtml.includes('>Memory<'), false, 'Header should not clutter top nav with Memory');

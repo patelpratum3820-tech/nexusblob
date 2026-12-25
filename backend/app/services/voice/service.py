@@ -298,7 +298,9 @@ class VoiceService:
             return self._whisper_model
         from faster_whisper import WhisperModel  # type: ignore
 
-        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        # Cap CPU threads so local STT never saturates 100% of cores on laptop CPUs.
+        stt_threads = max(1, min(4, (os.cpu_count() or 2) // 2))
+        model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=stt_threads)
         self._whisper_model = model
         self._whisper_model_name = model_name
         return model

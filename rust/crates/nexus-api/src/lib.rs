@@ -13,6 +13,7 @@ pub mod adaptive_planner;
 pub mod ai_core;
 pub mod cdp_client;
 pub mod conversations;
+pub mod llama_client;
 pub mod ocr_win;
 pub mod ollama_client;
 pub mod orchestrator;
@@ -79,6 +80,19 @@ impl Default for ComputerControlState {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum PendingSaveStage {
+    AskWantSave,
+    AskLocation,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingSaveState {
+    pub content: String,
+    pub filename: String,
+    pub stage: PendingSaveStage,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub expected_token: Arc<String>,
@@ -94,6 +108,12 @@ pub struct AppState {
     pub limits: resources_limits::SharedLimitsStore,
     pub voice: voice_api::SharedVoiceSettingsStore,
     pub speech: Arc<voice_api::ActiveSpeechTracker>,
+    pub pending_save: Arc<std::sync::Mutex<Option<PendingSaveState>>>,
+    /// Tracks the last automated web/app search `(service, query)` so conversational
+    /// corrections like "no, I meant MrBeast" automatically know what to fix.
+    pub last_action: Arc<std::sync::Mutex<Option<(String, String)>>>,
+    /// Built-in zero-Ollama offline LLM manager (`llama-server.exe` on `127.0.0.1:11435`).
+    pub offline_llm: llama_client::OfflineLlamaManager,
 }
 
 impl AppState {
@@ -144,6 +164,9 @@ impl AppState {
             limits: Arc::new(resources_limits::ResourceLimitsStore::in_memory()),
             voice: Arc::new(voice_api::VoiceSettingsStore::in_memory()),
             speech: Arc::new(voice_api::ActiveSpeechTracker::default()),
+            pending_save: Arc::new(std::sync::Mutex::new(None)),
+            last_action: Arc::new(std::sync::Mutex::new(None)),
+            offline_llm: llama_client::OfflineLlamaManager::new(),
         }
     }
 
@@ -780,10 +803,297 @@ async fn computer_sequence(
     }
 }
 
+/// Use a fast local non-vision Ollama model (4s timeout) to fix speech-to-text typos
+/// and extract only the clean search query (e.g. "Mister based new video" -> "MrBeast").
+/// Always falls back cleanly to `draft_query` on timeout, error, or suspicious output.
+async fn smart_clean_query_with_ai(
+    raw_prompt: &str,
+    service: &str,
+    draft_query: &str,
+    learned_rules: &str,
+) -> String {
+    // Fast CPU-saving path: if the deterministic parser already extracted a clean
+    // short query (1-4 words, no stray punctuation) and there are no learned AI rules,
+    // skip calling Ollama so CPU stays idle and launch happens immediately.
+    let word_count = draft_query.split_whitespace().count();
+    let looks_noisy = draft_query.contains('?')
+        || draft_query.contains('!')
+        || draft_query.contains("  ")
+        || word_count == 0
+        || word_count > 4;
+    if !looks_noisy && learned_rules.trim().is_empty() {
+        return draft_query.to_string();
+    }
+
+    let addr = ollama_client::configured_ollama_addr();
+    let Ok(installed) = ollama_client::list_installed_models(&addr).await else {
+        return draft_query.to_string();
+    };
+    // Prefer the smallest installed non-vision model so correction stays fast on laptop CPU.
+    let mut text_models: Vec<&ollama_client::OllamaModelInfo> = installed
+        .iter()
+        .filter(|m| !prompt_enhancer::is_vision_only_model(&m.name))
+        .collect();
+    if text_models.is_empty() {
+        return draft_query.to_string();
+    }
+    text_models.sort_by_key(|m| m.size_bytes);
+    let model = text_models[0].name.clone();
+
+    let req = ollama_client::OllamaChatRequest {
+        model,
+        messages: vec![
+            ollama_client::OllamaChatMessage {
+                role: "system".into(),
+                content: {
+                    let base = format!(
+                        "Fix speech-to-text typos and extract ONLY the exact search query for {service} (creator, channel, song, artist, or topic). Remove filler words like open, play, start, new, latest, video, song, on {service}. Reply with ONLY the clean query (1-5 words), no quotes, no explanation."
+                    );
+                    if learned_rules.trim().is_empty() {
+                        base
+                    } else {
+                        format!("{base}\nUser-taught corrections to follow:\n{learned_rules}")
+                    }
+                },
+            },
+            ollama_client::OllamaChatMessage {
+                role: "user".into(),
+                content: format!("Spoken/typed request: {raw_prompt}"),
+            },
+        ],
+        stream: false,
+        format: None,
+    };
+
+    let Ok(resp) =
+        ollama_client::chat_once_with_timeout(&addr, &req, std::time::Duration::from_secs(4)).await
+    else {
+        return draft_query.to_string();
+    };
+    let cleaned = resp
+        .content
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!' | '`' | '*'))
+        .to_string();
+    if cleaned.is_empty()
+        || cleaned.len() > 60
+        || cleaned.contains('\n')
+        || cleaned.contains(';')
+        || cleaned.contains('|')
+        || cleaned.contains('&')
+    {
+        return draft_query.to_string();
+    }
+    cleaned
+}
+
 async fn orchestrator_run(
     State(state): State<AppState>,
-    Json(req): Json<orchestrator::OrchestratorRequest>,
+    Json(mut req): Json<orchestrator::OrchestratorRequest>,
 ) -> Response {
+    // 0a. Self-learning feedback: let the user talk back and teach NexusBlob corrections.
+    // Never grants permission for sensitive operations — only stores query/phrase/preference lessons.
+    if req.input_source.trim() == "user_typed" {
+        let (last_service, last_query) = state
+            .last_action
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .map(|(s, q)| (Some(s), Some(q)))
+            .unwrap_or((None, None));
+        if let Some(fb) = workflows::parse_teaching_feedback(
+            &req.message,
+            last_service.as_deref(),
+            last_query.as_deref(),
+        ) {
+            match state.workflows.upsert_correction(
+                fb.kind,
+                &fb.wrong_text,
+                &fb.right_text,
+                &fb.service,
+            ) {
+                Ok(saved) => {
+                    let reply = if saved.kind == "instruction" {
+                        format!("Got it! I learned this rule: \"{}\".", saved.right_text)
+                    } else {
+                        format!(
+                            "Got it! Learned: next time I'll use \"{}\" instead of \"{}\".",
+                            saved.right_text, saved.wrong_text
+                        )
+                    };
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "handled": true,
+                            "layer": "fast_router",
+                            "ok": true,
+                            "mode": "learned",
+                            "reply": reply,
+                            "needs_confirmation": false,
+                            "learned_correction": saved,
+                            "steps": [{
+                                "layer": "self_learning",
+                                "action": "save_correction",
+                                "target": saved.right_text,
+                                "verified": true,
+                                "detail": reply
+                            }]
+                        })),
+                    )
+                        .into_response();
+                }
+                Err(err) => {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "handled": true,
+                            "layer": "fast_router",
+                            "ok": false,
+                            "mode": "failed",
+                            "reply": format!("Could not save that lesson: {err}"),
+                            "needs_confirmation": false,
+                            "steps": []
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        // Apply any previously taught phrase/query corrections before routing.
+        let corrected_msg = state.workflows.apply_text_corrections(&req.message, None);
+        if corrected_msg != req.message {
+            req.message = corrected_msg;
+        }
+    }
+
+    // 0b. Interactive multi-turn follow-up for saving Notepad code ("yes" -> "in D drive").
+    if req.input_source.trim() == "user_typed" {
+        let low_msg = req.message.trim().to_ascii_lowercase();
+        let mut guard = state.pending_save.lock().expect("pending_save mutex poisoned");
+        if let Some(pending) = guard.clone() {
+            let is_cancel = low_msg == "no"
+                || low_msg == "nope"
+                || low_msg.contains("don't save")
+                || low_msg.contains("do not save")
+                || low_msg.contains("cancel");
+            if is_cancel {
+                *guard = None;
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "layer": "fast_router",
+                        "ok": true,
+                        "mode": "executed",
+                        "reply": "Okay, I won't save it.",
+                        "needs_confirmation": false,
+                        "steps": []
+                    })),
+                )
+                    .into_response();
+            }
+
+            match pending.stage {
+                PendingSaveStage::AskWantSave => {
+                    let is_yes = low_msg == "yes"
+                        || low_msg == "yeah"
+                        || low_msg == "yep"
+                        || low_msg == "yup"
+                        || low_msg == "sure"
+                        || low_msg.contains("save it")
+                        || low_msg.contains("yes save");
+                    if is_yes {
+                        *guard = Some(PendingSaveState {
+                            stage: PendingSaveStage::AskLocation,
+                            ..pending
+                        });
+                        return (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "handled": true,
+                                "layer": "fast_router",
+                                "ok": true,
+                                "mode": "executed",
+                                "reply": "Sure! Where should I save it? (for example: D drive, E drive, Desktop, or Documents)",
+                                "needs_confirmation": false,
+                                "steps": []
+                            })),
+                        )
+                            .into_response();
+                    }
+                    // Unrelated new command clears pending prompt cleanly.
+                    *guard = None;
+                }
+                PendingSaveStage::AskLocation => {
+                    match orchestrator::resolve_save_directory(&req.message) {
+                        Ok(dir) => {
+                            match orchestrator::write_non_overwriting_file(
+                                &dir,
+                                &pending.filename,
+                                &pending.content,
+                            ) {
+                                Ok(saved_path) => {
+                                    *guard = None;
+                                    let reply = format!(
+                                        "Saved! Your file is at {}.",
+                                        saved_path.display()
+                                    );
+                                    return (
+                                        StatusCode::OK,
+                                        Json(serde_json::json!({
+                                            "handled": true,
+                                            "layer": "fast_router",
+                                            "ok": true,
+                                            "mode": "executed",
+                                            "reply": reply,
+                                            "needs_confirmation": false,
+                                            "steps": []
+                                        })),
+                                    )
+                                        .into_response();
+                                }
+                                Err(err) => {
+                                    return (
+                                        StatusCode::OK,
+                                        Json(serde_json::json!({
+                                            "handled": true,
+                                            "layer": "fast_router",
+                                            "ok": false,
+                                            "mode": "failed",
+                                            "reply": err,
+                                            "needs_confirmation": false,
+                                            "steps": []
+                                        })),
+                                    )
+                                        .into_response();
+                                }
+                            }
+                        }
+                        Err(not_found_msg) => {
+                            // Keep AskLocation active so user can give another drive/folder!
+                            return (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "handled": true,
+                                    "layer": "fast_router",
+                                    "ok": false,
+                                    "mode": "executed",
+                                    "reply": not_found_msg,
+                                    "needs_confirmation": false,
+                                    "steps": []
+                                })),
+                            )
+                                .into_response();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Universal allowlisted "open Notepad and type <text>" using real Win32 SendInput.
     #[cfg(windows)]
     if req.input_source.trim() == "user_typed" {
@@ -882,7 +1192,24 @@ async fn orchestrator_run(
                 );
             });
 
-            let reply = format!("Yes! Opening {} and typing \"{}\".", task.app_name, task.text);
+            // Store pending interactive save state so user can reply "yes" -> "in D drive".
+            {
+                let mut guard = state.pending_save.lock().expect("pending_save mutex poisoned");
+                *guard = Some(PendingSaveState {
+                    content: task.text.clone(),
+                    filename: task.suggested_filename.clone(),
+                    stage: PendingSaveStage::AskWantSave,
+                });
+            }
+
+            let reply = if task.is_python_code {
+                "Done! I typed Python Hello World in Notepad. Do you want to save this code?".to_string()
+            } else {
+                format!(
+                    "Done! I typed \"{}\" in {}. Do you want to save it?",
+                    task.text, task.app_name
+                )
+            };
             return (
                 StatusCode::OK,
                 Json(serde_json::json!({
@@ -914,35 +1241,66 @@ async fn orchestrator_run(
         && state.computer.enabled.load(Ordering::SeqCst)
         && !state.computer.emergency_stop.is_stopped()
     {
-        if let Some(task) = orchestrator::plan_visual_web_task(&req.message) {
-            // For Spotify Web, open the direct /search/<query> URL instead of sending Ctrl+K
-            // (Ctrl+K in Chrome/Edge focuses the browser's Google Search bar before Spotify loads!).
-            let launch_url = if task.service == "spotify" {
-                let encoded = orchestrator::percent_encode_query(&task.query);
-                format!("https://open.spotify.com/search/{encoded}")
-            } else {
-                task.homepage_url.to_string()
+        let prev_service = state
+            .last_action
+            .lock()
+            .ok()
+            .and_then(|g| g.clone().map(|(s, _)| s));
+        let explicit_new_page = orchestrator::wants_new_page(&req.message);
+        let planned = orchestrator::plan_visual_web_task(&req.message).or_else(|| {
+            prev_service
+                .as_deref()
+                .and_then(|svc| orchestrator::plan_follow_up_web_task(&req.message, svc))
+        });
+
+        if let Some(mut task) = planned {
+            // Use the local AI brain (only when noisy) + any user-taught rules to fix typos & extract the clean query.
+            let learned_rules = state.workflows.format_instruction_rules(Some(task.service));
+            task.query = smart_clean_query_with_ai(&req.message, task.service, &task.query, &learned_rules).await;
+            // Apply service-specific learned query aliases right after AI cleaning.
+            task.query = state.workflows.apply_text_corrections(&task.query, Some(task.service));
+
+            let reuse_same_tab = !explicit_new_page
+                && prev_service.as_deref() == Some(task.service);
+
+            if let Ok(mut guard) = state.last_action.lock() {
+                *guard = Some((task.service.to_string(), task.query.clone()));
+            }
+            // Build the target search URL.
+            let encoded = orchestrator::percent_encode_query(&task.query);
+            let launch_url = match task.service {
+                "spotify" => format!("https://open.spotify.com/search/{encoded}"),
+                "youtube" => format!("https://www.youtube.com/results?search_query={encoded}"),
+                _ => task.homepage_url.to_string(),
             };
-            if let Err(err) = orchestrator::launch_homepage_url(&launch_url) {
-                return (
-                    StatusCode::OK,
-                    Json(serde_json::json!({
-                        "handled": true,
-                        "layer": "fast_router",
-                        "ok": false,
-                        "mode": "failed",
-                        "reply": err,
-                        "needs_confirmation": false,
-                        "steps": []
-                    })),
-                )
-                    .into_response();
+            // Only open a brand-new browser tab when we're NOT reusing the already-open Spotify/YouTube tab.
+            if !reuse_same_tab {
+                if let Err(err) = orchestrator::launch_homepage_url(&launch_url) {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "handled": true,
+                            "layer": "fast_router",
+                            "ok": false,
+                            "mode": "failed",
+                            "reply": err,
+                            "needs_confirmation": false,
+                            "steps": []
+                        })),
+                    )
+                        .into_response();
+                }
             }
 
             let state_clone = state.clone();
             let query = task.query.clone();
             let service = task.service;
             let auto_click = task.auto_click_result;
+            let nav_url_same_tab = if reuse_same_tab {
+                Some(launch_url.clone())
+            } else {
+                None
+            };
             let sw = state.computer.screen_width;
             let sh = state.computer.screen_height;
 
@@ -1006,6 +1364,24 @@ async fn orchestrator_run(
                     }
                 };
 
+                // When reusing the already-open Spotify/YouTube tab, focus the browser and navigate
+                // inside the SAME tab with Ctrl+L instead of opening a new tab.
+                if let Some(ref url_same) = nav_url_same_tab {
+                    focus_browser();
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    let _ = run_step(InputCommand::Hotkey {
+                        keys: vec!["Ctrl".into(), "L".into()],
+                    });
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let _ = run_step(InputCommand::TypeText {
+                        text: url_same.clone(),
+                    });
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                    let _ = run_step(InputCommand::Hotkey {
+                        keys: vec!["Enter".into()],
+                    });
+                }
+
                 if service == "spotify" {
                     // Wait for Spotify search results to render, ensure browser is focused,
                     // then double-click the first song row in Songs list.
@@ -1051,36 +1427,38 @@ async fn orchestrator_run(
                 focus_browser();
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 
-                // 2. Move mouse visibly to the top search bar area and click
-                let (sx, sy) = match service {
-                    "youtube" => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.145) as i32),
-                    "amazon" => ((sw as f32 * 0.48) as i32, (sh as f32 * 0.145) as i32),
-                    _ => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.16) as i32),
-                };
-                if !run_step(InputCommand::MouseMove { x: sx, y: sy }) {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                if !run_step(InputCommand::MouseClick {
-                    x: sx,
-                    y: sy,
-                    button: nexus_computer::MouseButton::Left,
-                }) {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                // Skip re-typing into YouTube's search bar when we already navigated directly to /results?search_query=
+                if nav_url_same_tab.is_none() || service != "youtube" {
+                    let (sx, sy) = match service {
+                        "youtube" => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.145) as i32),
+                        "amazon" => ((sw as f32 * 0.48) as i32, (sh as f32 * 0.145) as i32),
+                        _ => ((sw as f32 * 0.45) as i32, (sh as f32 * 0.16) as i32),
+                    };
+                    if !run_step(InputCommand::MouseMove { x: sx, y: sy }) {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if !run_step(InputCommand::MouseClick {
+                        x: sx,
+                        y: sy,
+                        button: nexus_computer::MouseButton::Left,
+                    }) {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
 
-                // 3. Type query visibly using real Win32 keyboard SendInput
-                if !run_step(InputCommand::TypeText { text: query }) {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    // 3. Type query visibly using real Win32 keyboard SendInput
+                    if !run_step(InputCommand::TypeText { text: query }) {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-                // 4. Press Enter to submit search
-                if !run_step(InputCommand::Hotkey {
-                    keys: vec!["Enter".into()],
-                }) {
-                    return;
+                    // 4. Press Enter to submit search
+                    if !run_step(InputCommand::Hotkey {
+                        keys: vec!["Enter".into()],
+                    }) {
+                        return;
+                    }
                 }
 
                 // 5. If user asked to play / open any video, scroll past top Sponsored ad on YouTube & click first real video
@@ -1102,6 +1480,41 @@ async fn orchestrator_run(
                             y: ry,
                             button: nexus_computer::MouseButton::Left,
                         });
+                    }
+
+                    // For YouTube, watch for a skippable 5-second ad using offline Windows OCR
+                    // on a blocking thread with gentle 2s polling (max 5 checks) so CPU stays low
+                    // and the async HTTP server is never blocked.
+                    if service == "youtube" {
+                        for _ in 0..5 {
+                            tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                            if state_clone.computer.emergency_stop.is_cancelled_since(start_gen)
+                                || !state_clone.computer.enabled.load(Ordering::SeqCst)
+                            {
+                                break;
+                            }
+                            let Ok(ocr) =
+                                tokio::task::spawn_blocking(ocr_win::observe_primary_screen).await
+                            else {
+                                continue;
+                            };
+                            if ocr.ok {
+                                if let Some((bx, by)) =
+                                    orchestrator::find_skip_ad_button(&ocr.boxes, sw, sh)
+                                {
+                                    if run_step(InputCommand::MouseMove { x: bx, y: by }) {
+                                        tokio::time::sleep(std::time::Duration::from_millis(200))
+                                            .await;
+                                        let _ = run_step(InputCommand::MouseClick {
+                                            x: bx,
+                                            y: by,
+                                            button: nexus_computer::MouseButton::Left,
+                                        });
+                                    }
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -1154,6 +1567,13 @@ async fn orchestrator_run(
 
     let rust_res = orchestrator::run_rust_orchestrator(&req, true);
     if rust_res.handled {
+        if rust_res.ok {
+            if let Some(svc) = orchestrator::detect_bare_media_service(&req.message) {
+                if let Ok(mut guard) = state.last_action.lock() {
+                    *guard = Some((svc.to_string(), String::new()));
+                }
+            }
+        }
         return (StatusCode::OK, Json(rust_res)).into_response();
     }
     // Forward unmigrated commands (e.g., OCR click, 3B CDP browser goals) to sidecar if configured.
@@ -1291,6 +1711,53 @@ async fn workflows_outcome(
     match state.workflows.record_outcome(id, req.succeeded) {
         Ok(item) => (StatusCode::OK, Json(item)).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LearningUpsertRequest {
+    #[serde(default = "default_learning_kind")]
+    kind: String,
+    #[serde(default)]
+    wrong_text: String,
+    right_text: String,
+    #[serde(default = "default_learning_service")]
+    service: String,
+}
+
+fn default_learning_kind() -> String {
+    "phrase_fix".to_string()
+}
+
+fn default_learning_service() -> String {
+    "any".to_string()
+}
+
+async fn learning_list(State(state): State<AppState>) -> Response {
+    match state.workflows.list_corrections() {
+        Ok(items) => (StatusCode::OK, Json(serde_json::json!({ "corrections": items }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn learning_upsert(
+    State(state): State<AppState>,
+    Json(req): Json<LearningUpsertRequest>,
+) -> Response {
+    match state.workflows.upsert_correction(&req.kind, &req.wrong_text, &req.right_text, &req.service) {
+        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn learning_delete(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    match state.workflows.delete_correction(id) {
+        Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "deleted": true, "id": id }))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Correction not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
     }
 }
 
@@ -2274,8 +2741,73 @@ async fn observe_screen_ocr() -> Response {
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.offline_llm.stop();
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
+}
+
+#[derive(Deserialize)]
+struct OfflineLlmStartRequest {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OfflineLlmChatRequest {
+    messages: Vec<llama_client::OfflineChatMessage>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default = "default_offline_max_tokens")]
+    max_tokens: u32,
+}
+
+fn default_offline_max_tokens() -> u32 {
+    256
+}
+
+async fn offline_llm_status(State(state): State<AppState>) -> Json<llama_client::OfflineLlmStatus> {
+    Json(state.offline_llm.status())
+}
+
+async fn offline_llm_start(
+    State(state): State<AppState>,
+    Json(req): Json<OfflineLlmStartRequest>,
+) -> Response {
+    match state.offline_llm.ensure_started(req.model.as_deref()).await {
+        Ok((addr, model)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "addr": addr, "model": model })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn offline_llm_stop(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let stopped = state.offline_llm.stop();
+    Json(serde_json::json!({ "ok": true, "stopped": stopped }))
+}
+
+async fn offline_llm_chat(
+    State(state): State<AppState>,
+    Json(req): Json<OfflineLlmChatRequest>,
+) -> Response {
+    match state
+        .offline_llm
+        .chat(&req.messages, req.model.as_deref(), req.max_tokens)
+        .await
+    {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -2342,6 +2874,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/workflows", get(workflows_list).post(workflows_save))
         .route("/api/workflows/{id}/instantiate", post(workflows_instantiate))
         .route("/api/workflows/{id}/outcome", post(workflows_outcome))
+        .route("/api/learning/corrections", get(learning_list).post(learning_upsert))
+        .route("/api/learning/corrections/{id}", delete(learning_delete))
+        .route("/api/offline-llm/status", get(offline_llm_status))
+        .route("/api/offline-llm/start", post(offline_llm_start))
+        .route("/api/offline-llm/stop", post(offline_llm_stop))
+        .route("/api/offline-llm/chat", post(offline_llm_chat))
         .route("/api/recovery", get(recovery_list))
         .route("/api/recovery/record", post(recovery_record))
         .route("/api/recovery/{id}/status", post(recovery_update_status))

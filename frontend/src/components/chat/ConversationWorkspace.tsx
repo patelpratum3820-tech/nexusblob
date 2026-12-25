@@ -2206,7 +2206,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                 ? `Stopping ${activeSpec.display_name}... (you can draft your next prompt)`
                 : isGenerating
                 ? `Generating with ${activeSpec.display_name}... (type your next prompt)`
-                : 'Ask NexusBlob anything... (or press Alt+Shift+V for Voice)'
+                : 'Ask NexusBlob anything... (or press Alt+V for Voice)'
             }
             className="flex-1 bg-transparent border-none text-sm text-code-ink placeholder:text-code-muted py-1.5 focus:outline-none resize-none max-h-28"
           />
@@ -2224,10 +2224,10 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             } disabled:opacity-30`}
             title={
               ptt.isRecording
-                ? 'Stop recording & transcribe (Alt+Shift+V)'
+                ? 'Stop recording & transcribe (Alt+V)'
                 : ptt.isTranscribing
                 ? 'Transcribing offline...'
-                : 'Push-to-Talk voice input (Alt+Shift+V)'
+                : 'Push-to-Talk voice input (Alt+V)'
             }
           >
             {ptt.isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}

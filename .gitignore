@@ -81,3 +81,20 @@ backend/models/*.gguf
 
 # Rust build artifacts
 rust/target/
+
+# Keep all Build-in-Public Reel scripts, images, and videos off GitHub
+reels_media/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.wav
+*.mp3
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# Exception: keep required app icons & branding assets tracked
+!assets/**
+!desktop/assets/**

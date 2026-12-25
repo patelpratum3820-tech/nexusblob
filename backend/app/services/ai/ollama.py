@@ -16,6 +16,7 @@ Strict constraints:
 import asyncio
 import base64
 import json
+import os
 import time
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Set, Tuple
 import httpcore
@@ -1112,6 +1113,8 @@ class OllamaAIProvider(BaseAIProvider):
                 "temperature": temperature,
                 "num_predict": max_tokens,
                 "num_ctx": int(spec.runtime_num_ctx or 4096),
+                # Leave ~40% CPU headroom so Windows, Chrome, and NexusBlob stay responsive.
+                "num_thread": max(1, min(6, int((os.cpu_count() or 4) * 0.6))),
             },
         }
         return spec, prepared_messages, payload

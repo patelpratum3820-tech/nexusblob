@@ -19,11 +19,15 @@ import { LiquidAcousticRibbon } from './LiquidAcousticRibbon';
 interface VoiceStudioViewProps {
   onSendToChat: (text: string) => void;
   onOpenSettings: () => void;
+  autoStartRecording?: boolean;
+  onAutoStartConsumed?: () => void;
 }
 
 export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   onSendToChat,
   onOpenSettings,
+  autoStartRecording = false,
+  onAutoStartConsumed,
 }) => {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [transcript, setTranscript] = useState('');
@@ -35,8 +39,24 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   const [silenceSec, setSilenceSec] = useState<number>(() => readVoiceSilenceSec());
   const [aiReply, setAiReply] = useState<{ text: string; model?: string } | null>(null);
   const [voiceTurns, setVoiceTurns] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const [learned, setLearned] = useState<
+    Array<{ id: number; kind: string; wrong_text: string; right_text: string; service: string; use_count: number }>
+  >([]);
+  const [teachWrong, setTeachWrong] = useState('');
+  const [teachRight, setTeachRight] = useState('');
   const transcriptRef = useRef<HTMLTextAreaElement | null>(null);
   const voiceConvIdRef = useRef<string | null>(null);
+
+  const refreshLearned = () => {
+    api.learning
+      .list()
+      .then((res) => setLearned(Array.isArray(res.corrections) ? res.corrections : []))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshLearned();
+  }, []);
 
   const persistVoiceTurn = async (userText: string, assistantText: string, modelName: string, provider: string) => {
     try {
@@ -80,22 +100,29 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     };
   }, []);
 
-  const speakText = async (text: string) => {
+  const speakText = async (text: string, manual = false) => {
     const clean = text.trim();
     if (!clean) return;
+    if (!manual && !voiceStatus?.voice_enabled) {
+      return;
+    }
     setStatusError(null);
     setSpeaking(true);
     try {
       const res = await api.voice.speak(clean, 'main_chat', true);
       if (!res.started) {
         setSpeaking(false);
-        setStatusError(res.reason || 'TTS playback was not started. Enable Voice in Settings if it is OFF.');
+        if (manual) {
+          setStatusError(res.reason || 'TTS playback was not started. Enable Voice in Settings if it is OFF.');
+        }
       } else {
         setTimeout(() => setSpeaking(false), Math.min(20000, Math.max(4000, clean.length * 80)));
       }
     } catch (err) {
       setSpeaking(false);
-      setStatusError(err instanceof Error ? err.message : 'TTS playback unavailable');
+      if (manual) {
+        setStatusError(err instanceof Error ? err.message : 'TTS playback unavailable');
+      }
     }
   };
 
@@ -118,15 +145,42 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
           if (orch.layer === 'desktop_input' && orch.computer_command) {
             await api.computer.act(orch.computer_command);
           }
-          const modelTag = orch.layer === 'desktop_input' ? 'Win32 Input' : 'Orchestrator';
+          const modelTag =
+            orch.mode === 'learned'
+              ? 'Self-Learning'
+              : orch.layer === 'desktop_input'
+              ? 'Win32 Input'
+              : 'Orchestrator';
           setAiReply({ text: actionReply, model: modelTag });
+          if (orch.mode === 'learned') {
+            refreshLearned();
+          }
           await persistVoiceTurn(question, actionReply, modelTag, 'orchestrator');
-          setStatusNote(orch.ok ? 'Done — speaking...' : 'Notice — speaking...');
-          await speakText(actionReply);
+          setStatusNote(
+            orch.ok
+              ? voiceStatus?.voice_enabled
+                ? 'Done — speaking...'
+                : 'Done.'
+              : voiceStatus?.voice_enabled
+              ? 'Notice — speaking...'
+              : 'Done.'
+          );
+          await speakText(actionReply, false);
           setStatusNote('Done.');
+          // Auto-open MINI BLOB after a successful action/open command so the user can see the target app
+          // and press Alt+V anytime to continue right where they left off.
+          if (orch.ok && orch.mode !== 'learned') {
+            setTimeout(() => {
+              window.nexusAPI?.system?.enterMiniMode?.();
+            }, 450);
+          }
           return;
         }
-      } catch (_) {
+      } catch (orchErr) {
+        const msg = orchErr instanceof Error ? orchErr.message : '';
+        if (msg) {
+          setStatusError(`Action router warning: ${msg}`);
+        }
         // Fall through cleanly to normal AI voice chat if action router is unavailable
       }
 
@@ -172,9 +226,34 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     },
   });
 
+  useEffect(() => {
+    const off = window.nexusAPI?.companion?.onStateChange?.((payload) => {
+      if (payload?.type === 'voice_ptt_trigger') {
+        ptt.toggleRecording();
+      }
+    });
+    return () => {
+      if (off) off();
+    };
+  }, [ptt.toggleRecording]);
+
+  const startRecordingRef = useRef(ptt.startRecording);
+  startRecordingRef.current = ptt.startRecording;
+  const onAutoStartConsumedRef = useRef(onAutoStartConsumed);
+  onAutoStartConsumedRef.current = onAutoStartConsumed;
+
+  useEffect(() => {
+    if (!autoStartRecording) return;
+    const timer = setTimeout(() => {
+      onAutoStartConsumedRef.current?.();
+      void startRecordingRef.current();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [autoStartRecording]);
+
   const handleTestSpeak = async () => {
     const sample = transcript.trim() || 'NexusBlob local offline voice engine is ready.';
-    await speakText(sample);
+    await speakText(sample, true);
   };
 
   return (
@@ -189,7 +268,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               </div>
               <p className="text-xs text-spatial-muted mt-0.5">
                 Push-to-Talk offline transcription, direct AI voice answers, and local TTS playback. Double-click MINI BLOB or press{' '}
-                <span className="font-mono">Alt+Shift+V</span> anywhere.
+                <span className="font-mono">Alt+V</span> anywhere.
               </p>
             </div>
 
@@ -243,7 +322,6 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 type="button"
                 onClick={() => {
                   if (!ptt.isRecording) {
-                    setTranscript('');
                     setStatusError(null);
                   }
                   ptt.toggleRecording();
@@ -259,21 +337,20 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 <span>{ptt.isRecording ? 'Stop & Transcribe' : 'Push to Talk'}</span>
               </button>
 
-              {ptt.isRecording && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    ptt.cancelRecording();
-                    setStatusError(null);
-                    setStatusNote('Recording cancelled.');
-                  }}
-                  className="px-4 py-2.5 rounded-full vision-pill text-spatial-red text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 transition-opacity"
-                  title="Discard this recording without running any command"
-                >
-                  <Square className="w-3.5 h-3.5" />
-                  <span>Cancel</span>
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!ptt.isRecording}
+                onClick={() => {
+                  ptt.cancelRecording();
+                  setStatusError(null);
+                  setStatusNote('Recording cancelled.');
+                }}
+                className="px-4 py-2.5 rounded-full vision-pill text-spatial-red text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 disabled:opacity-40 transition-opacity"
+                title="Discard this recording without running any command"
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
 
               <button
                 type="button"
@@ -416,7 +493,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => void speakText(aiReply.text)}
+                    onClick={() => void speakText(aiReply.text, true)}
                     className="px-3 py-1 rounded-full vision-pill text-[11px] font-medium text-spatial-ink inline-flex items-center gap-1"
                   >
                     <Volume2 className="w-3 h-3 text-spatial-teal" />
@@ -442,6 +519,105 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               </p>
             </div>
           )}
+
+          <div className="rounded-2xl vision-field p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <div className="text-xs font-semibold text-spatial-ink flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-spatial-blue" />
+                  <span>Self-Learning ({learned.length})</span>
+                </div>
+                <p className="text-[11px] text-spatial-muted mt-0.5">
+                  Talk back to teach it — e.g. <span className="font-mono">&quot;no, I meant MrBeast&quot;</span>,{' '}
+                  <span className="font-mono">&quot;when I say X I mean Y&quot;</span>, or{' '}
+                  <span className="font-mono">&quot;remember that ...&quot;</span>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <input
+                type="text"
+                value={teachWrong}
+                onChange={(e) => setTeachWrong(e.target.value)}
+                placeholder="Wrong text (e.g. mister based)"
+                className="flex-1 min-w-[140px] px-3 py-1.5 rounded-xl vision-pill text-xs text-spatial-ink placeholder:text-spatial-muted focus:outline-none"
+              />
+              <span className="text-xs text-spatial-muted">→</span>
+              <input
+                type="text"
+                value={teachRight}
+                onChange={(e) => setTeachRight(e.target.value)}
+                placeholder="Correct text (e.g. MrBeast)"
+                className="flex-1 min-w-[140px] px-3 py-1.5 rounded-xl vision-pill text-xs text-spatial-ink placeholder:text-spatial-muted focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!teachRight.trim()}
+                onClick={() => {
+                  const right = teachRight.trim();
+                  const wrong = teachWrong.trim();
+                  if (!right) return;
+                  void api.learning
+                    .save({
+                      kind: wrong ? 'phrase_fix' : 'instruction',
+                      wrong_text: wrong,
+                      right_text: right,
+                      service: 'any',
+                    })
+                    .then(() => {
+                      setTeachWrong('');
+                      setTeachRight('');
+                      setStatusError(null);
+                      setStatusNote(`Learned: ${wrong ? `"${wrong}" → "${right}"` : `"${right}"`}`);
+                      refreshLearned();
+                    })
+                    .catch((err) => setStatusError(err instanceof Error ? err.message : 'Could not save lesson'));
+                }}
+                className="px-3 py-1.5 rounded-full bg-spatial-ink text-spatial-inv text-[11px] font-semibold hover:opacity-90 disabled:opacity-40"
+              >
+                Teach
+              </button>
+            </div>
+
+            {learned.length > 0 && (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {learned.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-[11.5px]"
+                  >
+                    <div className="min-w-0 truncate text-spatial-ink">
+                      {item.kind === 'instruction' ? (
+                        <span>Rule: {item.right_text}</span>
+                      ) : (
+                        <span>
+                          <span className="text-spatial-muted">&quot;{item.wrong_text}&quot;</span> →{' '}
+                          <span className="font-medium">&quot;{item.right_text}&quot;</span>
+                        </span>
+                      )}
+                      {item.use_count > 0 && (
+                        <span className="ml-2 text-[10px] text-spatial-muted">used {item.use_count}×</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void api.learning
+                          .remove(item.id)
+                          .then(() => refreshLearned())
+                          .catch(() => {});
+                      }}
+                      className="text-spatial-muted hover:text-spatial-red shrink-0"
+                      title="Forget this lesson"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

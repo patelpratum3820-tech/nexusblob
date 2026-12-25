@@ -764,10 +764,10 @@
       clickTimer = null;
       if (expanded) {
         setExpanded(false);
-      } else if (currentCapture) {
-        renderCapturePreview(currentCapture);
       } else {
-        setExpanded(true, 'menu');
+        // Keep the sleek pill UI (disable the old white expanded menu popup for now)
+        // and let single-click toggle Push-to-Talk voice right in the pill.
+        void toggleMiniVoice();
       }
     }, CLICK_DISAMBIGUATION_MS);
   });
@@ -1102,12 +1102,442 @@
     }
   });
 
+  // Self-contained Push-to-Talk voice control inside MINI BLOB (triggered by Alt+V).
+  const islandWaveCanvas = document.getElementById('islandWaveCanvas');
+  const islandStatusText = document.getElementById('islandStatusText');
+  const islandPauseBtn = document.getElementById('islandPauseBtn');
+  const islandMicBtn = document.getElementById('islandMicBtn');
+
+  let pttRecording = false;
+  let pttStream = null;
+  let pttCtx = null;
+  let pttSource = null;
+  let pttProc = null;
+  let pttChunks = [];
+  let pttSampleRate = 16000;
+  let pttHasSpoken = false;
+  let pttLastSpeechAt = 0;
+  let miniChatHistory = [];
+  let islandMode = 'idle'; // 'idle' | 'listening' | 'thinking'
+  let islandAudioLevel = 0;
+  let islandTargetLevel = 0;
+  let islandWavePhase = 0;
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+
+  function drawIslandWave() {
+    if (islandWaveCanvas && islandWaveCanvas.getContext) {
+      const ctx = islandWaveCanvas.getContext('2d');
+      const w = islandWaveCanvas.width;
+      const h = islandWaveCanvas.height;
+      const mid = h / 2;
+      ctx.clearRect(0, 0, w, h);
+
+      // Smoothly ease displayed wave energy toward live mic RMS.
+      const baseAmp =
+        islandMode === 'listening'
+          ? 6 + Math.min(18, islandTargetLevel * 220)
+          : islandMode === 'thinking'
+          ? 9
+          : 4.5;
+      islandAudioLevel += (baseAmp - islandAudioLevel) * 0.22;
+      const speed =
+        islandMode === 'listening' ? 0.17 : islandMode === 'thinking' ? 0.13 : 0.05;
+      if (!reducedMotion && !document.hidden) {
+        islandWavePhase += speed;
+      }
+
+      const drawRibbon = (freq, phaseOffset, ampScale, alpha, lineWidth) => {
+        const grad = ctx.createLinearGradient(0, 0, w, 0);
+        grad.addColorStop(0, `rgba(56, 189, 248, 0)`);
+        grad.addColorStop(0.22, `rgba(56, 189, 248, ${alpha * 0.7})`);
+        grad.addColorStop(0.5, `rgba(224, 242, 254, ${alpha})`);
+        grad.addColorStop(0.78, `rgba(56, 189, 248, ${alpha * 0.7})`);
+        grad.addColorStop(1, `rgba(56, 189, 248, 0)`);
+
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 2) {
+          const norm = x / w;
+          // Taper smoothly at both ends so the wave floats like a liquid line.
+          const env = Math.sin(norm * Math.PI);
+          const y =
+            mid +
+            Math.sin(norm * freq * Math.PI * 2 + islandWavePhase + phaseOffset) *
+              islandAudioLevel *
+              ampScale *
+              env *
+              env;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = lineWidth;
+        ctx.lineCap = 'round';
+        ctx.shadowColor = islandMode === 'listening' ? 'rgba(56, 189, 248, 0.9)' : 'rgba(125, 211, 252, 0.65)';
+        ctx.shadowBlur = islandMode === 'listening' ? 12 : 7;
+        ctx.stroke();
+      };
+
+      drawRibbon(1.6, 0, 1.0, 0.95, 3.2);
+      drawRibbon(2.4, 1.35, 0.55, 0.55, 1.8);
+    }
+    requestAnimationFrame(drawIslandWave);
+  }
+  requestAnimationFrame(drawIslandWave);
+
+  function setMiniVoiceVisual(mode, titleText, subText) {
+    islandMode = mode || 'idle';
+    if (mode !== 'listening') islandTargetLevel = 0;
+    orbBtn?.classList.toggle('listening', mode === 'listening');
+    miniOrbBtn?.classList.toggle('listening', mode === 'listening');
+    orbBtn?.classList.toggle('thinking', mode === 'thinking');
+    miniOrbBtn?.classList.toggle('thinking', mode === 'thinking');
+    islandMicBtn?.classList.toggle('active', mode === 'listening');
+    islandPauseBtn?.classList.toggle('active', mode === 'listening');
+    if (islandStatusText) {
+      islandStatusText.textContent =
+        mode === 'listening'
+          ? 'Listening…'
+          : mode === 'thinking'
+          ? (titleText || 'Working…')
+          : subText && subText !== 'No audio captured'
+          ? titleText && titleText !== 'NexusBlob Ready'
+            ? `${titleText}`
+            : 'Ready · Alt+V'
+          : 'Ready · Alt+V';
+    }
+    if (statusTitle && titleText) statusTitle.textContent = titleText;
+    if (statusSub && subText !== undefined) statusSub.textContent = subText;
+  }
+
+  for (const btn of [islandMicBtn, islandPauseBtn]) {
+    if (btn) {
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('dblclick', (e) => e.stopPropagation());
+    }
+  }
+  islandMicBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void toggleMiniVoice();
+  });
+  async function stopMiniSpeaking() {
+    try {
+      const [token, baseUrl] = await Promise.all([
+        api?.system?.getSessionToken?.(),
+        api?.system?.getBackendUrl?.(),
+      ]);
+      const apiRoot = (baseUrl || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+      const headers = {};
+      if (token) headers['X-NEXUS-Token'] = token;
+      await fetch(`${apiRoot}/api/voice/stop`, { method: 'POST', headers });
+    } catch {}
+  }
+
+  islandPauseBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void stopMiniSpeaking();
+    if (pttRecording) {
+      pttRecording = false;
+      pttChunks = [];
+      releaseMiniAudio();
+      setMiniVoiceVisual('idle', 'NexusBlob Ready', 'Stopped');
+    } else {
+      setMiniVoiceVisual('idle', 'NexusBlob Ready', 'Stopped');
+    }
+  });
+
+  function releaseMiniAudio() {
+    try { pttProc?.disconnect(); } catch {}
+    try { pttSource?.disconnect(); } catch {}
+    pttProc = null;
+    pttSource = null;
+    if (pttCtx && pttCtx.state !== 'closed') {
+      pttCtx.close().catch(() => {});
+    }
+    pttCtx = null;
+    if (pttStream) {
+      for (const track of pttStream.getTracks()) {
+        try { track.stop(); } catch {}
+      }
+      pttStream = null;
+    }
+  }
+
+  function encodeMiniWav16k(chunks, sourceRate) {
+    let totalLen = 0;
+    for (const c of chunks) totalLen += c.length;
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+    const targetRate = 16000;
+    let samples = merged;
+    if (sourceRate !== targetRate && sourceRate > 0) {
+      const ratio = sourceRate / targetRate;
+      const outLen = Math.max(1, Math.floor(merged.length / ratio));
+      samples = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        samples[i] = merged[Math.min(merged.length - 1, Math.floor(i * ratio))];
+      }
+    }
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const writeStr = (pos, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+    let dataPos = 44;
+    for (let i = 0; i < samples.length; i++) {
+      const clamped = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(dataPos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+      dataPos += 2;
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  async function stopMiniVoiceAndRun() {
+    if (!pttRecording) return;
+    pttRecording = false;
+    const chunks = pttChunks;
+    const rate = pttSampleRate;
+    pttChunks = [];
+    releaseMiniAudio();
+    if (!chunks.length) {
+      setMiniVoiceVisual('idle', 'NexusBlob Ready', 'No audio captured');
+      return;
+    }
+    setMiniVoiceVisual('thinking', 'Transcribing…', 'Processing voice command');
+    try {
+      const [token, baseUrl] = await Promise.all([
+        api?.system?.getSessionToken?.(),
+        api?.system?.getBackendUrl?.(),
+      ]);
+      const apiRoot = (baseUrl || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+      const headers = {};
+      if (token) headers['X-NEXUS-Token'] = token;
+
+      const wav = encodeMiniWav16k(chunks, rate);
+      const fd = new FormData();
+      fd.append('file', wav, 'mini_voice.wav');
+      fd.append('input_source', 'voice_user');
+      const sttRes = await fetch(`${apiRoot}/api/voice/transcribe`, {
+        method: 'POST',
+        headers,
+        body: fd,
+      });
+      const sttData = await sttRes.json().catch(() => ({}));
+      const transcript = String(sttData?.text || '').trim();
+      if (!sttRes.ok || !transcript) {
+        setMiniVoiceVisual('idle', 'Voice Notice', sttData?.detail || 'Did not catch that.');
+        return;
+      }
+
+      setMiniVoiceVisual('thinking', 'Running…', transcript);
+      const orchRes = await fetch(`${apiRoot}/api/orchestrator/run`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: transcript,
+          input_source: 'user_typed',
+          max_browser_steps: 6,
+        }),
+      });
+      const speakMini = (text) => {
+        const clean = String(text || '').trim();
+        if (!clean) return;
+        void fetch(`${apiRoot}/api/voice/speak`, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: clean, source: 'voice', force: true }),
+        }).catch(() => {});
+      };
+
+      const orch = await orchRes.json().catch(() => ({}));
+      const rawReply = String(orch?.reply || '').trim();
+      const rawLow = rawReply.toLowerCase();
+      const actionSucceeded =
+        Boolean(orch?.handled) &&
+        Boolean(orch?.ok) &&
+        !rawLow.includes('is not in the') &&
+        !rawLow.includes("can't do") &&
+        !rawLow.includes('could not') &&
+        !rawLow.includes('not available');
+
+      if (actionSucceeded) {
+        if (orch?.layer === 'desktop_input' && orch?.computer_command) {
+          void fetch(`${apiRoot}/api/computer/act`, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              command: orch.computer_command,
+              input_source: 'user_typed',
+            }),
+          }).catch(() => {});
+        }
+        const replyText = rawReply || `Done: ${transcript}`;
+        miniChatHistory = [
+          ...miniChatHistory.slice(-6),
+          { role: 'user', content: transcript },
+          { role: 'assistant', content: replyText },
+        ];
+        setMiniVoiceVisual('idle', 'Done', replyText);
+        speakMini(replyText);
+      } else {
+        // Not a deterministic action command — have a real back-and-forth conversation via AI chat!
+        setMiniVoiceVisual('thinking', 'Thinking…', transcript);
+        const nextMessages = [
+          ...miniChatHistory.slice(-6),
+          { role: 'user', content: transcript },
+        ];
+        // Try Ollama chat first if running; automatically fall back to built-in
+        // zero-Ollama llama.cpp offline chat (/api/offline-llm/chat) using backend/models/*.gguf!
+        let aiText = '';
+        let errDetail = '';
+        try {
+          const chatRes = await fetch(`${apiRoot}/api/ai/chat`, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              messages: nextMessages,
+              model_name: 'gemma3:1b',
+              is_explicit_confirmation: false,
+            }),
+          });
+          const chatData = await chatRes.json().catch(() => ({}));
+          if (chatRes.ok) {
+            aiText = String(chatData?.reply || chatData?.message || chatData?.content || '').trim();
+          } else {
+            errDetail = String(chatData?.detail || chatData?.error || '');
+          }
+        } catch (e) {
+          errDetail = String(e?.message || '');
+        }
+
+        if (!aiText) {
+          setMiniVoiceVisual('thinking', 'Offline AI…', 'Loading local .gguf model');
+          const offRes = await fetch(`${apiRoot}/api/offline-llm/chat`, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              messages: nextMessages,
+              model: 'gemma3-1b.gguf',
+              max_tokens: 200,
+            }),
+          });
+          const offData = await offRes.json().catch(() => ({}));
+          if (offRes.ok) {
+            aiText = String(offData?.reply || '').trim();
+          } else {
+            errDetail = String(offData?.error || errDetail || '');
+          }
+        }
+
+        if (aiText) {
+          miniChatHistory = [
+            ...nextMessages,
+            { role: 'assistant', content: aiText },
+          ];
+          const shortPreview = aiText.length > 48 ? `${aiText.slice(0, 47)}…` : aiText;
+          setMiniVoiceVisual('idle', 'Reply', shortPreview);
+          speakMini(aiText);
+        } else {
+          const fallbackMsg = errDetail
+            ? `Sorry, offline AI could not reply (${errDetail}).`
+            : `I couldn't answer "${transcript}" right now.`;
+          setMiniVoiceVisual('idle', 'No Reply', fallbackMsg);
+          speakMini(fallbackMsg);
+        }
+      }
+    } catch (err) {
+      setMiniVoiceVisual('idle', 'Voice Error', err?.message || 'Voice request failed');
+    }
+  }
+
+  async function toggleMiniVoice() {
+    if (pttRecording) {
+      await stopMiniVoiceAndRun();
+      return;
+    }
+    // Instant barge-in: stop TTS speaking immediately when the user hits Alt+V or clicks Mic.
+    void stopMiniSpeaking();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      pttStream = stream;
+      pttCtx = ctx;
+      pttSource = source;
+      pttProc = proc;
+      pttSampleRate = ctx.sampleRate || 16000;
+      pttChunks = [];
+      pttHasSpoken = false;
+      pttLastSpeechAt = Date.now();
+      pttRecording = true;
+
+      let silenceSec = 2;
+      try {
+        const raw = window.localStorage.getItem('nexus_voice_silence_sec');
+        if (raw && Number.isFinite(Number(raw))) {
+          silenceSec = Math.max(1, Math.min(5, Math.round(Number(raw))));
+        }
+      } catch {}
+      const silenceMs = silenceSec * 1000;
+
+      proc.onaudioprocess = (ev) => {
+        if (!pttRecording) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const copy = new Float32Array(input.length);
+        copy.set(input);
+        pttChunks.push(copy);
+
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+        islandTargetLevel = rms;
+        const now = Date.now();
+        if (rms >= 0.015) {
+          pttHasSpoken = true;
+          pttLastSpeechAt = now;
+        } else if (pttHasSpoken && now - pttLastSpeechAt >= silenceMs) {
+          void stopMiniVoiceAndRun();
+        }
+      };
+
+      source.connect(proc);
+      proc.connect(ctx.destination);
+      setMiniVoiceVisual('listening', 'Listening…', 'Speak now (Alt+V to stop)');
+    } catch (err) {
+      releaseMiniAudio();
+      pttRecording = false;
+      setMiniVoiceVisual('idle', 'Mic Error', err?.message || 'Microphone unavailable');
+    }
+  }
+
   api?.companion?.onStateChange?.((state) => {
     if (!state || typeof state !== 'object') return;
     if (state.theme === 'light' || state.theme === 'dark') {
       applyCompanionTheme(state.theme);
     }
     if (state.type === 'theme') {
+      return;
+    }
+    if (state.type === 'voice_ptt_trigger') {
+      void toggleMiniVoice();
       return;
     }
     if (state.type === 'background_task') {

@@ -26,6 +26,7 @@ interface TodayDashboardProps {
   conversations: ConversationSummary[];
   onSelectConversation: (conversationId: string) => void;
   onOpenChat: (initialPrompt?: string) => void;
+  onOpenVoiceAutoStart?: () => void;
   onOpenTab: (tab: NavigationTab) => void;
 }
 
@@ -43,6 +44,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   conversations,
   onSelectConversation,
   onOpenChat,
+  onOpenVoiceAutoStart,
   onOpenTab,
 }) => {
   const greeting = getTimeGreeting();
@@ -131,7 +133,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onOpenTab('voice')}
+                onClick={() => (onOpenVoiceAutoStart ? onOpenVoiceAutoStart() : onOpenTab('voice'))}
                 className="flex-1 py-2 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5"
               >
                 <Mic className="w-3.5 h-3.5 text-sky-300" />

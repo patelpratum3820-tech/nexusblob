@@ -148,6 +148,15 @@ pub async fn chat_once(
     addr: &str,
     req: &OllamaChatRequest,
 ) -> Result<OllamaChatResponse, String> {
+    chat_once_with_timeout(addr, req, Duration::from_secs(120)).await
+}
+
+/// Run a non-streaming local chat completion with a custom timeout.
+pub async fn chat_once_with_timeout(
+    addr: &str,
+    req: &OllamaChatRequest,
+    timeout: Duration,
+) -> Result<OllamaChatResponse, String> {
     let mut body_val = serde_json::json!({
         "model": req.model,
         "messages": req.messages,
@@ -157,14 +166,7 @@ pub async fn chat_once(
         body_val["format"] = fmt.clone();
     }
     let body = serde_json::to_vec(&body_val).map_err(|e| e.to_string())?;
-    let (status, bytes) = send_json(
-        addr,
-        Method::POST,
-        "/api/chat",
-        Some(body),
-        Duration::from_secs(120),
-    )
-    .await?;
+    let (status, bytes) = send_json(addr, Method::POST, "/api/chat", Some(body), timeout).await?;
     if status != 200 {
         let text = String::from_utf8_lossy(&bytes);
         return Err(format!("Ollama /api/chat returned HTTP {status}: {text}"));

@@ -42,12 +42,12 @@ export const SAFE_COMPANION_SHORTCUT_PRESETS = [
   'Ctrl+Shift+B',
   'Ctrl+Alt+B',
 ] as const;
-export const RESERVED_NEXUS_SHORTCUTS = new Set(['Alt+Space', 'Alt+Shift+V']);
-export const DEFAULT_COMPANION_WIDTH = 84;
-export const DEFAULT_COMPANION_HEIGHT = 84;
+export const RESERVED_NEXUS_SHORTCUTS = new Set(['Alt+N', 'Alt+Space', 'Alt+V', 'Alt+Shift+V']);
+export const DEFAULT_COMPANION_WIDTH = 336;
+export const DEFAULT_COMPANION_HEIGHT = 60;
 export const MIN_COMPANION_WIDTH = 72;
 export const MAX_COMPANION_WIDTH = 440;
-export const MIN_COMPANION_HEIGHT = 60;
+export const MIN_COMPANION_HEIGHT = 52;
 export const MAX_COMPANION_HEIGHT = 640;
 
 function pickBestWorkArea(
