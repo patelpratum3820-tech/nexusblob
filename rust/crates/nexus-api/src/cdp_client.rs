@@ -297,6 +297,190 @@ pub async fn activate_tab(port: u16, target_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Fetch and strictly validate the `webSocketDebuggerUrl` for a specific tab ID.
+pub async fn get_tab_ws_url(port: u16, target_id: &str) -> Result<String, String> {
+    let (status, bytes) = cdp_request(port, Method::GET, "/json/list").await?;
+    if status != 200 {
+        return Err(format!("CDP /json/list returned HTTP {status}"));
+    }
+    let arr: Vec<Value> = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid JSON from CDP /json/list: {e}"))?;
+    for item in arr {
+        if item.get("id").and_then(Value::as_str) == Some(target_id) {
+            let raw_ws = item
+                .get("webSocketDebuggerUrl")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Tab is missing webSocketDebuggerUrl.".to_string())?;
+            return validate_cdp_ws_url(raw_ws, port);
+        }
+    }
+    Err(format!("CDP tab '{target_id}' not found."))
+}
+
+/// Minimal zero-dependency RFC 6455 loopback WebSocket RPC for Chrome CDP.
+/// Always validates `ws_url` strictly against `expected_port` on `127.0.0.1` / `localhost`.
+pub async fn cdp_ws_call(
+    ws_url: &str,
+    expected_port: u16,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let valid_ws = validate_cdp_ws_url(ws_url, expected_port)?;
+    let path = valid_ws
+        .find("/devtools/")
+        .map(|i| &valid_ws[i..])
+        .ok_or_else(|| "Missing /devtools/ path in CDP WebSocket URL.".to_string())?;
+
+    let addr = format!("127.0.0.1:{expected_port}");
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(4),
+        tokio::net::TcpStream::connect(&addr),
+    )
+    .await
+    .map_err(|_| "CDP WebSocket connect timed out.".to_string())?
+    .map_err(|e| format!("CDP WebSocket connect failed: {e}"))?;
+
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{expected_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("CDP WS handshake write failed: {e}"))?;
+
+    // Read HTTP 101 response headers (bounded to 8 KB).
+    let mut hdr_buf = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    loop {
+        tokio::time::timeout(Duration::from_secs(4), stream.read_exact(&mut byte))
+            .await
+            .map_err(|_| "CDP WS handshake read timed out.".to_string())?
+            .map_err(|e| format!("CDP WS handshake read failed: {e}"))?;
+        hdr_buf.push(byte[0]);
+        if hdr_buf.len() >= 4 && &hdr_buf[hdr_buf.len() - 4..] == b"\r\n\r\n" {
+            break;
+        }
+        if hdr_buf.len() > 8192 {
+            return Err("CDP WS handshake header exceeded 8 KB.".into());
+        }
+    }
+    let hdr_str = String::from_utf8_lossy(&hdr_buf);
+    if !hdr_str.starts_with("HTTP/1.1 101") {
+        return Err(format!("CDP WS upgrade rejected: {}", hdr_str.lines().next().unwrap_or("")));
+    }
+
+    // Build and mask one RFC 6455 client text frame (`FIN | opcode=1`).
+    let payload = serde_json::json!({
+        "id": 1,
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+    let pbytes = payload.as_bytes();
+    let mask = [0x37u8, 0xFA, 0x21, 0x3D];
+    let mut frame = Vec::with_capacity(pbytes.len() + 14);
+    frame.push(0x81);
+    if pbytes.len() < 126 {
+        frame.push(0x80 | (pbytes.len() as u8));
+    } else if pbytes.len() <= u16::MAX as usize {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(pbytes.len() as u16).to_be_bytes());
+    } else {
+        frame.push(0x80 | 127);
+        frame.extend_from_slice(&(pbytes.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    for (i, b) in pbytes.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    stream
+        .write_all(&frame)
+        .await
+        .map_err(|e| format!("CDP WS frame write failed: {e}"))?;
+
+    // Read frames until we see our response matching `"id": 1` (bounded timeout & frame cap).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        let mut h2 = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut h2))
+            .await
+            .map_err(|_| "CDP WS response timed out.".to_string())?
+            .map_err(|e| format!("CDP WS read failed: {e}"))?;
+        let opcode = h2[0] & 0x0F;
+        let masked = (h2[1] & 0x80) != 0;
+        let len_code = (h2[1] & 0x7F) as u64;
+        let len = if len_code < 126 {
+            len_code
+        } else if len_code == 126 {
+            let mut ext = [0u8; 2];
+            stream.read_exact(&mut ext).await.map_err(|e| format!("CDP WS ext16 read failed: {e}"))?;
+            u16::from_be_bytes(ext) as u64
+        } else {
+            let mut ext = [0u8; 8];
+            stream.read_exact(&mut ext).await.map_err(|e| format!("CDP WS ext64 read failed: {e}"))?;
+            u64::from_be_bytes(ext)
+        };
+        if len > 4 * 1024 * 1024 {
+            return Err("CDP WS frame exceeded 4 MB safety limit.".into());
+        }
+        let mut srv_mask = [0u8; 4];
+        if masked {
+            stream.read_exact(&mut srv_mask).await.map_err(|e| format!("CDP WS mask read failed: {e}"))?;
+        }
+        let mut data = vec![0u8; len as usize];
+        stream.read_exact(&mut data).await.map_err(|e| format!("CDP WS payload read failed: {e}"))?;
+        if masked {
+            for (i, b) in data.iter_mut().enumerate() {
+                *b ^= srv_mask[i % 4];
+            }
+        }
+        if opcode == 8 {
+            return Err("CDP WebSocket closed by browser.".into());
+        }
+        if opcode == 9 {
+            // Ping -> ignore or break cleanly
+            continue;
+        }
+        if opcode != 1 {
+            continue;
+        }
+        if let Ok(msg) = serde_json::from_slice::<Value>(&data) {
+            if msg.get("id").and_then(Value::as_i64) == Some(1) {
+                if let Some(err) = msg.get("error") {
+                    return Err(format!("CDP error: {err}"));
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+    Err("Timed out waiting for CDP response id=1.".into())
+}
+
+/// Execute a bounded JS expression inside a validated loopback CDP tab and return its JSON value.
+pub async fn cdp_eval_json(port: u16, target_id: &str, expression: &str) -> Result<Value, String> {
+    let ws = get_tab_ws_url(port, target_id).await?;
+    let result = cdp_ws_call(
+        &ws,
+        port,
+        "Runtime.evaluate",
+        serde_json::json!({
+            "expression": expression,
+            "returnByValue": true,
+            "awaitPromise": true,
+        }),
+    )
+    .await?;
+    if let Some(exc) = result.get("exceptionDetails") {
+        return Err(format!("CDP JS exception: {exc}"));
+    }
+    Ok(result
+        .get("result")
+        .and_then(|r| r.get("value"))
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
 /// Match a browser tab by 1-based index (e.g. `"2"`) or title/URL substring.
 pub fn find_tab_by_query(tabs: &[CdpTabInfo], query: &str) -> Option<CdpTabInfo> {
     let q = query.trim().to_ascii_lowercase();

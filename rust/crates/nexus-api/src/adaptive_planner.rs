@@ -17,6 +17,7 @@ pub const ALLOWED_PLAN_ACTIONS: &[&str] = &[
     "open_url",
     "search_web",
     "search_song",
+    "search_and_select",
     "focus_search",
     "type_text",
     "press_key",

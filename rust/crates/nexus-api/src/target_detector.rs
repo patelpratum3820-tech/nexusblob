@@ -195,6 +195,212 @@ fn find_best_ocr_box(
         .cloned()
 }
 
+/// Read-only Windows UI Automation check: returns the first visible control name
+/// matching `query` or `alt` anywhere inside the active window (not capped to top 45).
+#[cfg(windows)]
+pub fn verify_uia_control_present(query: &str, alt: &str) -> Option<(String, String)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let ps = r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -eq $root) { exit 0 }
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$win = $root
+for ($i = 0; $i -lt 12; $i++) {
+    $parent = $walker.GetParent($win)
+    if ($null -eq $parent -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+    $win = $parent
+}
+$q = ($env:NEXUS_UIA_Q).Trim().ToLowerInvariant()
+$alt = ($env:NEXUS_UIA_ALT).Trim().ToLowerInvariant()
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($el in $all) {
+    try {
+        if (-not $el.Current.IsEnabled -or $el.Current.IsOffscreen) { continue }
+        $name = [string]$el.Current.Name
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        if ($ct -eq 'Edit') { continue }
+        $low = $name.ToLowerInvariant()
+        if (($q -and $low.Contains($q)) -or ($alt -and $low.Contains($alt))) {
+            [pscustomobject]@{ title = [string]$win.Current.Name; matched = $name.Trim() } | ConvertTo-Json -Compress
+            exit 0
+        }
+    } catch {}
+}
+"#;
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .env("NEXUS_UIA_Q", query)
+        .env("NEXUS_UIA_ALT", alt)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&trimmed).ok()?;
+    let title = parsed.get("title").and_then(|v| v.as_str())?.to_string();
+    let matched = parsed.get("matched").and_then(|v| v.as_str())?.to_string();
+    Some((title, matched))
+}
+
+#[cfg(not(windows))]
+pub fn verify_uia_control_present(_query: &str, _alt: &str) -> Option<(String, String)> {
+    None
+}
+
+/// Read-only Windows UI Automation tree snapshot returning up to `max_items` visible,
+/// enabled interactive controls (never sends input, uses zero shell interpolation).
+#[cfg(windows)]
+pub fn snapshot_uia_controls_sync(max_items: usize) -> Option<(String, Vec<crate::universal_skill::UiElement>)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let cap = max_items.clamp(1, crate::universal_skill::MAX_SNAPSHOT_ITEMS);
+    let ps = r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -eq $root) { exit 0 }
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$win = $root
+for ($i = 0; $i -lt 12; $i++) {
+    $parent = $walker.GetParent($win)
+    if ($null -eq $parent -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+    $win = $parent
+}
+$cap = [int]$env:NEXUS_UIA_CAP
+$cond = [System.Windows.Automation.Condition]::TrueCondition
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$out = @()
+foreach ($el in $all) {
+    if ($out.Count -ge $cap) { break }
+    try {
+        if (-not $el.Current.IsEnabled -or $el.Current.IsOffscreen) { continue }
+        $name = [string]$el.Current.Name
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        if ($ct -notin @('Edit','Button','ListItem','Hyperlink','MenuItem','TabItem','ComboBox','Text')) { continue }
+        $r = $el.Current.BoundingRectangle
+        if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+        $out += [pscustomobject]@{
+            id = "uia_$($out.Count)"
+            role = $ct
+            name = $name.Trim()
+            x = [int][Math]::Round($r.X + $r.Width / 2)
+            y = [int][Math]::Round($r.Y + $r.Height / 2)
+            width = [int][Math]::Round($r.Width)
+            height = [int][Math]::Round($r.Height)
+        }
+    } catch {}
+}
+[pscustomobject]@{ title = [string]$win.Current.Name; elements = $out } | ConvertTo-Json -Compress -Depth 4
+"#;
+
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .env("NEXUS_UIA_CAP", cap.to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let title = parsed.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let arr = parsed.get("elements").and_then(|v| v.as_array())?;
+    let mut elements = Vec::with_capacity(arr.len());
+    for item in arr {
+        elements.push(crate::universal_skill::UiElement {
+            id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+            role: item.get("role").and_then(|v| v.as_str()).unwrap_or("").into(),
+            name: item.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
+            x: item.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            y: item.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            width: item.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            height: item.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            enabled: true,
+            source: crate::universal_skill::ObservationSource::UiAutomation,
+        });
+    }
+    Some((title, elements))
+}
+
+#[cfg(not(windows))]
+pub fn snapshot_uia_controls_sync(_max_items: usize) -> Option<(String, Vec<crate::universal_skill::UiElement>)> {
+    None
+}
+
+/// Return a compact, untrusted-tagged snapshot of visible interactive elements
+/// (Windows UI Automation first, offline Windows OCR fallback).
+pub async fn snapshot_ui_elements(max_items: usize) -> crate::universal_skill::ElementSnapshot {
+    let cap = max_items.clamp(1, crate::universal_skill::MAX_SNAPSHOT_ITEMS);
+    if let Ok(Some((win_title, uia_elements))) =
+        tokio::task::spawn_blocking(move || snapshot_uia_controls_sync(cap)).await
+    {
+        if !uia_elements.is_empty() {
+            return crate::universal_skill::ElementSnapshot::from_elements(
+                crate::universal_skill::ObservationSource::UiAutomation,
+                win_title,
+                uia_elements,
+                cap,
+            );
+        }
+    }
+
+    let mut elements = Vec::new();
+    let window_title = {
+        #[cfg(windows)]
+        {
+            nexus_computer::capture_foreground_window()
+                .map(|w| w.title)
+                .unwrap_or_default()
+        }
+        #[cfg(not(windows))]
+        {
+            String::new()
+        }
+    };
+
+    if let Ok(ocr) = tokio::task::spawn_blocking(crate::ocr_win::observe_primary_screen).await {
+        if ocr.ok {
+            for (i, b) in ocr.boxes.into_iter().take(cap).enumerate() {
+                elements.push(crate::universal_skill::UiElement {
+                    id: format!("ocr_{i}"),
+                    role: "text".to_string(),
+                    name: b.text,
+                    x: b.x + b.width / 2,
+                    y: b.y + b.height / 2,
+                    width: b.width,
+                    height: b.height,
+                    enabled: true,
+                    source: crate::universal_skill::ObservationSource::OcrFallback,
+                });
+            }
+        }
+    }
+
+    crate::universal_skill::ElementSnapshot::from_elements(
+        crate::universal_skill::ObservationSource::OcrFallback,
+        window_title,
+        elements,
+        cap,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
