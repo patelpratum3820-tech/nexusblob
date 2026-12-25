@@ -17,6 +17,7 @@ pub mod cdp_client;
 pub mod conversations;
 pub mod eval_benchmark;
 pub mod experience_store;
+pub mod generalization_benchmark;
 pub mod inference_runtime;
 pub mod learning_lab;
 pub mod llama_client;
@@ -4979,6 +4980,25 @@ async fn planner_eval_baseline_handler() -> Json<eval_benchmark::BenchmarkCompar
     Json(eval_benchmark::run_deterministic_baseline_vs_rag())
 }
 
+async fn planner_eval_generalization_handler(Query(q): Query<EvalLiveQuery>) -> Response {
+    match generalization_benchmark::run_generalization_live_ollama(
+        ollama_client::DEFAULT_OLLAMA_ADDR,
+        q.model.as_deref(),
+    )
+    .await
+    {
+        Ok(rep) => (StatusCode::OK, Json(rep)).into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "runner_mode": "live_ollama",
+                "error": e
+            })),
+        )
+            .into_response(),
+    }
+}
+
 async fn learning_lab_report_handler(State(state): State<AppState>) -> Response {
     let experiences = match state.experiences.list_experiences(100) {
         Ok(v) => v,
@@ -5460,6 +5480,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
         .route("/api/planner/eval-baseline", get(planner_eval_baseline_handler))
         .route("/api/planner/eval-live", get(planner_eval_live_handler))
+        .route("/api/planner/eval-generalization", get(planner_eval_generalization_handler))
         .route("/api/learning-lab/report", get(learning_lab_report_handler))
         .route("/api/learning-lab/export", post(learning_lab_export_handler))
         .route("/api/experience/tasks", get(experience_list_handler))
