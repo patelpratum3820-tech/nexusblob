@@ -341,9 +341,7 @@ class VoiceService:
         self, audio_path: str, language: Optional[str]
     ) -> Tuple[str, str]:
         model = self._resolve_whisper_model(self.stt_model)
-        kwargs: Dict[str, Any] = {"vad_filter": True}
-        if language:
-            kwargs["language"] = language
+        kwargs: Dict[str, Any] = {"vad_filter": True, "language": language or "en"}
 
         audio_input: Any = audio_path
         if audio_path.lower().endswith(".wav"):

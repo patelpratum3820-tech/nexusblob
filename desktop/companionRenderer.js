@@ -1107,6 +1107,7 @@
   const islandStatusText = document.getElementById('islandStatusText');
   const islandPauseBtn = document.getElementById('islandPauseBtn');
   const islandMicBtn = document.getElementById('islandMicBtn');
+  const islandCloseBtn = document.getElementById('islandCloseBtn');
 
   let pttRecording = false;
   let pttStream = null;
@@ -1209,12 +1210,26 @@
     if (statusSub && subText !== undefined) statusSub.textContent = subText;
   }
 
-  for (const btn of [islandMicBtn, islandPauseBtn]) {
+  for (const btn of [islandMicBtn, islandPauseBtn, islandCloseBtn]) {
     if (btn) {
       btn.addEventListener('pointerdown', (e) => e.stopPropagation());
       btn.addEventListener('dblclick', (e) => e.stopPropagation());
     }
   }
+  islandCloseBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void stopMiniSpeaking();
+    if (pttRecording) {
+      pttRecording = false;
+      pttChunks = [];
+      releaseMiniAudio();
+    }
+    if (api?.companion?.hideFloating) {
+      void api.companion.hideFloating();
+    } else {
+      api?.companion?.close?.();
+    }
+  });
   islandMicBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
     void toggleMiniVoice();
@@ -1333,6 +1348,7 @@
       const fd = new FormData();
       fd.append('file', wav, 'mini_voice.wav');
       fd.append('input_source', 'voice_user');
+      fd.append('language', 'en');
       const sttRes = await fetch(`${apiRoot}/api/voice/transcribe`, {
         method: 'POST',
         headers,
@@ -1402,6 +1418,15 @@
           ...miniChatHistory.slice(-6),
           { role: 'user', content: transcript },
         ];
+        // Read the user's chosen MINI BLOB model from Settings (never hardcode gemma3:1b!).
+        let selectedMiniModel = 'qwen2.5:3b';
+        try {
+          const roles = await api?.system?.getModelRoles?.();
+          if (roles && typeof roles.miniblob === 'string' && roles.miniblob.trim()) {
+            selectedMiniModel = roles.miniblob.trim();
+          }
+        } catch {}
+
         // Try Ollama chat first if running; automatically fall back to built-in
         // zero-Ollama llama.cpp offline chat (/api/offline-llm/chat) using backend/models/*.gguf!
         let aiText = '';
@@ -1412,7 +1437,7 @@
             headers: { ...headers, 'Content-Type': 'application/json' },
             body: JSON.stringify({
               messages: nextMessages,
-              model_name: 'gemma3:1b',
+              model_name: selectedMiniModel,
               is_explicit_confirmation: false,
             }),
           });
@@ -1427,13 +1452,13 @@
         }
 
         if (!aiText) {
-          setMiniVoiceVisual('thinking', 'Offline AI…', 'Loading local .gguf model');
+          setMiniVoiceVisual('thinking', 'Offline AI…', `Using ${selectedMiniModel}`);
           const offRes = await fetch(`${apiRoot}/api/offline-llm/chat`, {
             method: 'POST',
             headers: { ...headers, 'Content-Type': 'application/json' },
             body: JSON.stringify({
               messages: nextMessages,
-              model: 'gemma3-1b.gguf',
+              model: selectedMiniModel,
               max_tokens: 200,
             }),
           });

@@ -254,10 +254,49 @@ impl RecoveryStore {
 
     /// Safely reverse a journaled file move/rename or restore from a backup copy.
     /// NEVER overwrites an existing file at `original_path`.
+    /// Crash-recovery reconciliation for `journal_move` entries:
+    /// inspects the actual filesystem instead of trusting the stored journal status alone.
+    pub fn reconcile_journal_entry(&self, id: i64) -> Result<RecoveryEntry, String> {
+        let entry = self.get_entry(id)?;
+        if entry.recovery_method != "journal_move" {
+            return Ok(entry);
+        }
+        let orig = Path::new(&entry.original_path);
+        let dest = Path::new(&entry.dest_path);
+        let orig_exists = orig.exists();
+        let dest_exists = dest.exists();
+
+        let (next_status, detail) = match (orig_exists, dest_exists) {
+            (false, true) => (
+                "COMPLETED",
+                "Reconciled from disk: source absent and destination exists.",
+            ),
+            (true, false) => {
+                if entry.status == "UNDO_REQUESTED" {
+                    ("UNDONE", "Reconciled from disk: undo restored original file.")
+                } else {
+                    ("FAILED", "Reconciled from disk: move never happened (source still present).")
+                }
+            }
+            (true, true) => (
+                "FAILED",
+                "Conflict on disk: both source and destination exist. Refusing to overwrite.",
+            ),
+            (false, false) => (
+                "NOT_RECOVERABLE",
+                "Inconclusive on disk: neither source nor destination exists.",
+            ),
+        };
+        self.update_status(id, next_status, detail)
+    }
+
     pub fn undo_entry(&self, id: i64) -> Result<RecoveryEntry, UndoError> {
         let entry = self.get_entry(id).map_err(UndoError::NotFound)?;
         if entry.status == "UNDONE" {
             return Err(UndoError::Conflict("Entry has already been undone.".to_string()));
+        }
+        if entry.status == "UNDO_REQUESTED" {
+            return Err(UndoError::Conflict("Undo is already in progress for this entry.".to_string()));
         }
         if entry.status == "NOT_RECOVERABLE" || entry.recovery_method == "none" {
             return Err(UndoError::NotRecoverable(
@@ -265,7 +304,25 @@ impl RecoveryStore {
             ));
         }
 
-        let _ = self.update_status(id, "UNDO_REQUESTED", "Attempting conflict-aware undo.");
+        // Atomically claim the undo slot so simultaneous undo requests cannot both run.
+        {
+            let conn = self.conn.lock().map_err(|_| UndoError::Io("DB lock poisoned".to_string()))?;
+            let claimed = conn
+                .execute(
+                    "UPDATE nexus_recovery_journal
+                     SET status = 'UNDO_REQUESTED',
+                         detail = 'Attempting conflict-aware undo.',
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE id = ?1 AND status NOT IN ('UNDO_REQUESTED', 'UNDONE', 'NOT_RECOVERABLE')",
+                    nexus_db::rusqlite::params![id],
+                )
+                .map_err(|e| UndoError::Io(format!("Failed to claim undo lock: {e}")))?;
+            if claimed != 1 {
+                return Err(UndoError::Conflict(
+                    "Undo already claimed or entry is no longer undoable.".to_string(),
+                ));
+            }
+        }
         let orig = Path::new(&entry.original_path);
 
         match entry.recovery_method.as_str() {

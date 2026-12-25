@@ -11,9 +11,13 @@
 pub mod action_state;
 pub mod adaptive_planner;
 pub mod ai_core;
+pub mod app_discovery;
 pub mod cdp_client;
 pub mod conversations;
+pub mod experience_store;
+pub mod inference_runtime;
 pub mod llama_client;
+pub mod memory_retrieval;
 pub mod ocr_win;
 pub mod ollama_client;
 pub mod orchestrator;
@@ -22,6 +26,8 @@ pub mod prompt_enhancer;
 pub mod recovery;
 pub mod resources_limits;
 pub mod safety_gateway;
+pub mod target_detector;
+pub mod verifier;
 pub mod voice_api;
 pub mod workflows;
 
@@ -54,6 +60,7 @@ use tower_http::cors::CorsLayer;
 
 pub struct ComputerControlState {
     pub enabled: AtomicBool,
+    pub esc_watcher_active: AtomicBool,
     pub emergency_stop: EmergencyStop,
     pub session_gate: UnfamiliarAppSessionGate,
     pub held_inputs: HeldInputTracker,
@@ -70,6 +77,7 @@ impl Default for ComputerControlState {
         let (w, h) = (1920, 1080);
         Self {
             enabled: AtomicBool::new(false),
+            esc_watcher_active: AtomicBool::new(false),
             emergency_stop: EmergencyStop::new(),
             session_gate: UnfamiliarAppSessionGate::new(),
             held_inputs: HeldInputTracker::new(),
@@ -114,6 +122,10 @@ pub struct AppState {
     pub last_action: Arc<std::sync::Mutex<Option<(String, String)>>>,
     /// Built-in zero-Ollama offline LLM manager (`llama-server.exe` on `127.0.0.1:11435`).
     pub offline_llm: llama_client::OfflineLlamaManager,
+    /// Unified primary (Ollama) / fallback (llama.cpp) ModelManager.
+    pub model_manager: inference_runtime::ModelManager,
+    /// Persistent experience-based learning, mistakes, feedback & task timelines.
+    pub experiences: experience_store::SharedExperienceStore,
 }
 
 impl AppState {
@@ -132,6 +144,8 @@ impl AppState {
             .filter(|t| !t.is_empty())
             .unwrap_or_else(generate_ephemeral_token);
         let hosts = allowed_hosts(port, testing_enabled, None);
+        let offline_llm = llama_client::OfflineLlamaManager::new();
+        let model_manager = inference_runtime::ModelManager::new(offline_llm.clone());
         Self {
             expected_token: Arc::new(token),
             allowed_hosts: Arc::new(hosts),
@@ -166,19 +180,30 @@ impl AppState {
             speech: Arc::new(voice_api::ActiveSpeechTracker::default()),
             pending_save: Arc::new(std::sync::Mutex::new(None)),
             last_action: Arc::new(std::sync::Mutex::new(None)),
-            offline_llm: llama_client::OfflineLlamaManager::new(),
+            offline_llm,
+            model_manager,
+            experiences: Arc::new(
+                experience_store::ExperienceStore::open_in_memory()
+                    .expect("Failed to open experience store"),
+            ),
         }
     }
 
     pub fn with_workflow_db(mut self, path: &std::path::Path) -> Self {
         if let Ok(store) = workflows::WorkflowStore::open_file(path) {
+            let _ = store.reconcile_interrupted_runs();
             self.workflows = Arc::new(store);
         }
         if let Ok(rstore) = recovery::RecoveryStore::open_file(path) {
             self.recovery = Arc::new(rstore);
         }
         if let Ok(astore) = action_state::ActionStateStore::open_file(path) {
+            // Reconcile any actions left in RUNNING from a prior crash before accepting traffic.
+            let _ = astore.reconcile_interrupted_running();
             self.action_states = Arc::new(astore);
+        }
+        if let Ok(estore) = experience_store::ExperienceStore::open_file(path) {
+            self.experiences = Arc::new(estore);
         }
         self
     }
@@ -442,6 +467,53 @@ async fn computer_status(State(state): State<AppState>) -> Json<ComputerStatusRe
     Json(computer_status_payload(&state))
 }
 
+/// Ensure at most one independent physical ESC watcher is polling on Windows.
+/// Works both when Computer Control is armed AND while any workflow replay is active.
+fn spawn_esc_watcher_for_active_work(state: &AppState, run_flag: Option<Arc<AtomicBool>>) {
+    #[cfg(windows)]
+    {
+        if state
+            .computer
+            .esc_watcher_active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let watcher_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let arm_active = watcher_state.computer.enabled.load(Ordering::SeqCst);
+                let run_active = run_flag
+                    .as_ref()
+                    .map(|f| f.load(Ordering::SeqCst))
+                    .unwrap_or(false);
+                if (!arm_active && !run_active)
+                    || watcher_state.computer.emergency_stop.is_stopped()
+                {
+                    break;
+                }
+                if nexus_computer::poll_escape_pressed() {
+                    watcher_state.computer.emergency_stop.trigger();
+                    watcher_state.computer.enabled.store(false, Ordering::SeqCst);
+                    let backend = nexus_computer::Win32InputBackend::new();
+                    let _ = watcher_state.computer.held_inputs.release_all(&backend);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            watcher_state
+                .computer
+                .esc_watcher_active
+                .store(false, Ordering::SeqCst);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, run_flag);
+    }
+}
+
 async fn computer_enable(
     State(state): State<AppState>,
     Json(req): Json<ComputerEnableRequest>,
@@ -454,25 +526,7 @@ async fn computer_enable(
             let _ = state.computer.held_inputs.release_all(&backend);
         }
     } else {
-        #[cfg(windows)]
-        {
-            // Independent ESC watcher: polls only while Armed, works even if AI model is busy.
-            let watcher_state = state.clone();
-            tokio::spawn(async move {
-                while watcher_state.computer.enabled.load(Ordering::SeqCst)
-                    && !watcher_state.computer.emergency_stop.is_stopped()
-                {
-                    if nexus_computer::poll_escape_pressed() {
-                        watcher_state.computer.emergency_stop.trigger();
-                        watcher_state.computer.enabled.store(false, Ordering::SeqCst);
-                        let backend = nexus_computer::Win32InputBackend::new();
-                        let _ = watcher_state.computer.held_inputs.release_all(&backend);
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-            });
-        }
+        spawn_esc_watcher_for_active_work(&state, None);
     }
     Json(computer_status_payload(&state))
 }
@@ -890,10 +944,115 @@ async fn smart_clean_query_with_ai(
     cleaned
 }
 
+/// Detect whether a user message looks like a PC action command (not pure conversation),
+/// so unhandled/failed attempts for ANY app are always visible in the Task Activity Timeline.
+fn looks_like_action_request(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.len() < 4 || low.ends_with('?') {
+        return false;
+    }
+    const VERBS: &[&str] = &[
+        "open ", "launch ", "start ", "play ", "close ", "search ", "type ", "write ",
+        "click ", "press ", "scroll ", "switch ", "move ", "rename ", "go to ", "new tab",
+        "close tab",
+    ];
+    VERBS.iter().any(|v| low.starts_with(v) || low.contains(&format!(" {v}")))
+}
+
+/// Capture a lightweight, privacy-safe diagnosis of what window is currently on screen
+/// whenever an action fails, goes unhandled, or the user reports a mistake.
+/// Skips protected windows and never stores raw screenshot images on disk.
+fn inspect_screen_on_failure(expected_target: &str) -> String {
+    #[cfg(windows)]
+    {
+        match nexus_computer::capture_foreground_window() {
+            Ok(win) => {
+                if win.blocked {
+                    return "Screen diagnosis skipped (protected window active).".to_string();
+                }
+                let expected = expected_target.trim().to_ascii_lowercase();
+                let title_low = win.title.to_ascii_lowercase();
+                let exe_low = win.exe_name.to_ascii_lowercase();
+                let mut note = format!("Screen showed: '{}' ({})", win.title, win.exe_name);
+                if !expected.is_empty()
+                    && !title_low.contains(&expected)
+                    && !exe_low.contains(&expected)
+                {
+                    note.push_str(&format!(
+                        " — mismatch: expected '{}' on screen.",
+                        expected_target.trim()
+                    ));
+                }
+                note
+            }
+            Err(_) => "Screen diagnosis unavailable (could not inspect foreground window).".to_string(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = expected_target;
+        "Screen diagnosis requires Windows.".to_string()
+    }
+}
+
 async fn orchestrator_run(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(mut req): Json<orchestrator::OrchestratorRequest>,
 ) -> Response {
+    let req_idempotency_key = headers
+        .get("x-nexus-idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    // Phase 2 crash-recovery invariant: check idempotency key BEFORE any external side effect.
+    if let Some(ref key) = req_idempotency_key {
+        if let Ok(Some(existing)) = state.action_states.get_by_idempotency_key(key) {
+            return match existing.status {
+                action_state::ActionExecStatus::Succeeded => (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "layer": "idempotency_cache",
+                        "ok": true,
+                        "mode": "already_succeeded",
+                        "duplicate_prevented": true,
+                        "action_id": existing.id,
+                        "reply": existing.result_summary.unwrap_or_else(|| "Action already completed previously; skipped duplicate execution.".into()),
+                        "needs_confirmation": false,
+                        "steps": []
+                    })),
+                )
+                    .into_response(),
+                action_state::ActionExecStatus::Running | action_state::ActionExecStatus::Unknown => (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "ok": false,
+                        "duplicate_prevented": true,
+                        "action_id": existing.id,
+                        "status": existing.status.as_str(),
+                        "reply": format!("Action '{}' is currently {} — refusing duplicate or blind retry. Reconcile state first.", existing.id, existing.status.as_str()),
+                    })),
+                )
+                    .into_response(),
+                _ => (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "handled": true,
+                        "ok": false,
+                        "duplicate_prevented": true,
+                        "action_id": existing.id,
+                        "status": existing.status.as_str(),
+                        "reply": format!("Action '{}' already recorded with status {}.", existing.id, existing.status.as_str()),
+                    })),
+                )
+                    .into_response(),
+            };
+        }
+    }
     // 0a. Self-learning feedback: let the user talk back and teach NexusBlob corrections.
     // Never grants permission for sensitive operations — only stores query/phrase/preference lessons.
     if req.input_source.trim() == "user_typed" {
@@ -1565,8 +1724,226 @@ async fn orchestrator_run(
         }
     }
 
+    // 1.5. Phase 1.2 fix: consult eligible learned strategy BEFORE hardcoded direct_exe allowlist!
+    // Never bypasses security/blocklist; only selects among permitted methods.
+    #[cfg(windows)]
+    if req.input_source.trim() == "user_typed" {
+        if let Some(app_query) = orchestrator::plan_windows_search_launch(&req.message) {
+            if let Ok(Some(rule)) = state
+                .experiences
+                .select_preferred_method("open_app", &app_query)
+            {
+                if rule.corrected_method == "app_discovery" {
+                    let installed = app_discovery::list_cached_apps(false);
+                    if let Some(found) = app_discovery::find_matching_app(&app_query, &installed) {
+                        let action_rec = state
+                            .action_states
+                            .create(&action_state::CreateActionExecRequest {
+                                idempotency_key: None,
+                                action_kind: "open_app_learned".into(),
+                                target: found.name.clone(),
+                                requires_approval: false,
+                            })
+                            .ok();
+                        if let Some(ref rec) = action_rec {
+                            let _ = state.action_states.transition(
+                                &rec.id,
+                                &action_state::TransitionActionExecRequest {
+                                    status: action_state::ActionExecStatus::Running,
+                                    result_summary: Some("Executing learned app_discovery strategy.".into()),
+                                },
+                            );
+                        }
+                        if app_discovery::launch_discovered_app(&found).is_ok() {
+                            let ver = verifier::verify_window_opened(
+                                &[],
+                                &[found.name.as_str(), app_query.as_str()],
+                                std::time::Duration::from_millis(2500),
+                            )
+                            .await;
+                            if let Some(ref rec) = action_rec {
+                                let _ = state.action_states.transition(
+                                    &rec.id,
+                                    &action_state::TransitionActionExecRequest {
+                                        status: if ver.verified {
+                                            action_state::ActionExecStatus::Succeeded
+                                        } else {
+                                            action_state::ActionExecStatus::Failed
+                                        },
+                                        result_summary: Some(ver.detail.clone()),
+                                    },
+                                );
+                            }
+                            if ver.verified {
+                                return (
+                                    StatusCode::OK,
+                                    Json(serde_json::json!({
+                                        "handled": true,
+                                        "layer": "fast_router",
+                                        "ok": true,
+                                        "mode": "executed",
+                                        "reply": format!("Opened {} (learned strategy, verified).", found.name),
+                                        "verified": true,
+                                        "used_learned_strategy": true,
+                                        "action_id": action_rec.map(|r| r.id),
+                                        "elapsed_ms": ver.elapsed_ms,
+                                        "needs_confirmation": false,
+                                        "steps": [{
+                                            "layer": "app_discovery",
+                                            "action": "launch_discovered_app",
+                                            "target": found.name,
+                                            "verified": true,
+                                            "detail": ver.detail
+                                        }]
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                        } else if let Some(ref rec) = action_rec {
+                            let _ = state.action_states.transition(
+                                &rec.id,
+                                &action_state::TransitionActionExecRequest {
+                                    status: action_state::ActionExecStatus::Failed,
+                                    result_summary: Some("Learned app_discovery launch failed; falling back.".into()),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Phase 2 crash-recovery invariant: commit CREATED -> RUNNING BEFORE executing external side effects.
+    let pre_committed_action = if req.input_source.trim() == "user_typed" {
+        state
+            .action_states
+            .create(&action_state::CreateActionExecRequest {
+                idempotency_key: req_idempotency_key.clone(),
+                action_kind: "orchestrator_pending".into(),
+                target: req.message.chars().take(120).collect(),
+                requires_approval: false,
+            })
+            .ok()
+            .and_then(|rec| {
+                state
+                    .action_states
+                    .transition(
+                        &rec.id,
+                        &action_state::TransitionActionExecRequest {
+                            status: action_state::ActionExecStatus::Running,
+                            result_summary: Some("Pre-committed before orchestrator execution.".into()),
+                        },
+                    )
+                    .ok()
+            })
+    } else {
+        None
+    };
+
     let rust_res = orchestrator::run_rust_orchestrator(&req, true);
+    if !rust_res.handled {
+        // No side effect ran (chat/unhandled); remove the transient RUNNING row.
+        if let Some(ref rec) = pre_committed_action {
+            let _ = state.action_states.discard_unstarted(&rec.id);
+        }
+        // Always log unhandled action-like requests so mistakes are visible for EVERY app.
+        if req.input_source.trim() == "user_typed" && looks_like_action_request(&req.message) {
+            let diag = inspect_screen_on_failure("");
+            let task_id = format!(
+                "task-unhandled-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let _ = state.experiences.record_experience(
+                &experience_store::NewExperienceInput {
+                    task_id,
+                    user_request: req.message.clone(),
+                    interpreted_intent: "unmatched_action".to_string(),
+                    app_name: "unknown".to_string(),
+                    selected_method: "none".to_string(),
+                    why_app: "Command did not match a known app or browser route.".to_string(),
+                    why_method: "Fell through without executing any PC action.".to_string(),
+                    identified_element: String::new(),
+                    verification_detail: diag.clone(),
+                    influenced_by_experience_id: None,
+                    final_outcome: "unhandled".to_string(),
+                    verified: false,
+                    failure_category: Some(experience_store::FailureCategory::IncorrectInterpretation),
+                    duration_ms: 0,
+                },
+                &[experience_store::NewStepInput {
+                    step_number: 1,
+                    action: "route_request".to_string(),
+                    target: req.message.clone(),
+                    method: "fast_router".to_string(),
+                    status: experience_store::TimelineStepStatus::Failed,
+                    detail: "Could not route this command to an app or action.".to_string(),
+                    verification_result: diag,
+                    duration_ms: 0,
+                }],
+            );
+        }
+    }
     if rust_res.handled {
+        // Finalize the pre-committed action_state row with actual step metadata and terminal status.
+        let first_step = rust_res.steps.first();
+        let target_label = first_step.map(|s| s.target.clone()).unwrap_or_default();
+        let action_label = first_step.map(|s| s.action.clone()).unwrap_or_else(|| rust_res.layer.to_string());
+        if let Some(ref rec) = pre_committed_action {
+            if rust_res.needs_confirmation {
+                let _ = state.action_states.discard_unstarted(&rec.id);
+                let _ = state.action_states.create(&action_state::CreateActionExecRequest {
+                    idempotency_key: req_idempotency_key.clone(),
+                    action_kind: action_label.clone(),
+                    target: target_label.clone(),
+                    requires_approval: true,
+                });
+            } else {
+                let _ = state
+                    .action_states
+                    .update_target_metadata(&rec.id, &action_label, &target_label);
+                let _ = state.action_states.transition(
+                    &rec.id,
+                    &action_state::TransitionActionExecRequest {
+                        status: if rust_res.ok {
+                            action_state::ActionExecStatus::Succeeded
+                        } else {
+                            action_state::ActionExecStatus::Failed
+                        },
+                        result_summary: Some(rust_res.reply.clone()),
+                    },
+                );
+            }
+        } else if let Ok(rec) = state.action_states.create(&action_state::CreateActionExecRequest {
+            idempotency_key: req_idempotency_key.clone(),
+            action_kind: action_label.clone(),
+            target: target_label.clone(),
+            requires_approval: rust_res.needs_confirmation,
+        }) {
+            if !rust_res.needs_confirmation {
+                let _ = state.action_states.transition(
+                    &rec.id,
+                    &action_state::TransitionActionExecRequest {
+                        status: action_state::ActionExecStatus::Running,
+                        result_summary: None,
+                    },
+                );
+                let _ = state.action_states.transition(
+                    &rec.id,
+                    &action_state::TransitionActionExecRequest {
+                        status: if rust_res.ok {
+                            action_state::ActionExecStatus::Succeeded
+                        } else {
+                            action_state::ActionExecStatus::Failed
+                        },
+                        result_summary: Some(rust_res.reply.clone()),
+                    },
+                );
+            }
+        }
         if rust_res.ok {
             if let Some(svc) = orchestrator::detect_bare_media_service(&req.message) {
                 if let Ok(mut guard) = state.last_action.lock() {
@@ -1574,7 +1951,210 @@ async fn orchestrator_run(
                 }
             }
         }
+        // Record explainable task experience + steps in persistent SQLite memory.
+        let prior = state
+            .experiences
+            .retrieve_similar(&req.message, 1)
+            .ok()
+            .and_then(|v| v.into_iter().find(|e| e.verified));
+        let task_id = format!(
+            "task-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let fail_cat = if rust_res.ok {
+            None
+        } else {
+            Some(experience_store::analyze_failure(&rust_res.reply, None, false, rust_res.layer == "gateway_blocked"))
+        };
+        let _ = state.experiences.record_experience(
+            &experience_store::NewExperienceInput {
+                task_id: task_id.clone(),
+                user_request: req.message.clone(),
+                interpreted_intent: action_label.clone(),
+                app_name: target_label.clone(),
+                selected_method: rust_res.layer.to_string(),
+                why_app: format!("Matched command target \"{target_label}\""),
+                why_method: format!("Selected deterministic layer \"{}\"", rust_res.layer),
+                identified_element: target_label.clone(),
+                verification_detail: rust_res.reply.clone(),
+                influenced_by_experience_id: prior.map(|p| p.task_id),
+                final_outcome: if rust_res.ok { "completed".into() } else { "failed".into() },
+                verified: rust_res.ok,
+                failure_category: fail_cat,
+                duration_ms: 0,
+            },
+            &[experience_store::NewStepInput {
+                step_number: 1,
+                action: action_label,
+                target: target_label,
+                method: rust_res.layer.to_string(),
+                status: if rust_res.ok {
+                    experience_store::TimelineStepStatus::Verified
+                } else {
+                    experience_store::TimelineStepStatus::Failed
+                },
+                detail: rust_res.reply.clone(),
+                verification_result: if rust_res.ok { "ok".into() } else { "failed".into() },
+                duration_ms: 0,
+            }],
+        );
         return (StatusCode::OK, Json(rust_res)).into_response();
+    }
+
+    // 2c. Universal Windows Start Menu discovery -> Start Search fallback for ANY installed app.
+    // Strictly requires Enable Control ON and never launches shells or admin tools.
+    #[cfg(windows)]
+    if req.input_source.trim() == "user_typed"
+        && state.computer.enabled.load(Ordering::SeqCst)
+        && !state.computer.emergency_stop.is_stopped()
+    {
+        if let Some(app_query) = orchestrator::plan_windows_search_launch(&req.message) {
+            // Fast path: consult adaptive learning rule first; check cached Start Menu shortcuts before Win search!
+            let learned_rule = state
+                .experiences
+                .select_preferred_method("open_app", &app_query)
+                .ok()
+                .flatten();
+            let installed = app_discovery::list_cached_apps(false);
+            if let Some(found) = app_discovery::find_matching_app(&app_query, &installed) {
+                if app_discovery::launch_discovered_app(&found).is_ok() {
+                    let ver = verifier::verify_window_opened(
+                        &[],
+                        &[found.name.as_str(), app_query.as_str()],
+                        std::time::Duration::from_millis(2500),
+                    )
+                    .await;
+                    let used_learned = learned_rule
+                        .as_ref()
+                        .map(|r| r.corrected_method == "app_discovery")
+                        .unwrap_or(false);
+                    if ver.verified {
+                        let _ = state.experiences.promote_verified_rule(
+                            "open_app",
+                            &app_query,
+                            "direct_exe",
+                            "app_discovery",
+                            &ver.detail,
+                            true,
+                            None,
+                        );
+                    }
+                    let reply = if ver.verified {
+                        if used_learned {
+                            format!("Opened {} (learned strategy, verified).", found.name)
+                        } else {
+                            format!("Opened {} (verified).", found.name)
+                        }
+                    } else {
+                        format!("Launched {}.", found.name)
+                    };
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "handled": true,
+                            "layer": "fast_router",
+                            "ok": true,
+                            "mode": "executed",
+                            "reply": reply,
+                            "verified": ver.verified,
+                            "used_learned_strategy": used_learned,
+                            "elapsed_ms": ver.elapsed_ms,
+                            "needs_confirmation": false,
+                            "steps": [{
+                                "layer": "app_discovery",
+                                "action": "launch_discovered_app",
+                                "target": found.name,
+                                "verified": ver.verified,
+                                "detail": ver.detail
+                            }]
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            let state_clone = state.clone();
+            let app_q = app_query.clone();
+            let start_gen = state.computer.emergency_stop.generation();
+            tokio::spawn(async move {
+                let run_step = |cmd: InputCommand| -> bool {
+                    if state_clone.computer.emergency_stop.is_cancelled_since(start_gen)
+                        || !state_clone.computer.enabled.load(Ordering::SeqCst)
+                    {
+                        return false;
+                    }
+                    let unlocked = nexus_computer::is_desktop_unlocked();
+                    let Ok(live_window) = nexus_computer::capture_foreground_window() else {
+                        return false;
+                    };
+                    if live_window.blocked {
+                        return false;
+                    }
+                    state_clone
+                        .computer
+                        .session_gate
+                        .approve_for_session(&live_window.exe_name);
+                    let bound = BoundTargetWindow {
+                        expected_hwnd: live_window.hwnd,
+                        expected_pid: live_window.pid,
+                        expected_exe: live_window.exe_name.clone(),
+                        is_builtin_allowlisted: false,
+                    };
+                    let backend = nexus_computer::Win32InputBackend::new();
+                    state_clone
+                        .computer
+                        .engine
+                        .validate_and_dispatch(
+                            &backend,
+                            &cmd,
+                            &bound,
+                            &live_window,
+                            &state_clone.computer.emergency_stop,
+                            &state_clone.computer.session_gate,
+                            unlocked,
+                            false,
+                            "",
+                        )
+                        .is_ok()
+                };
+
+                // Press Win key -> wait for Start Search -> type app name -> Enter
+                if !run_step(InputCommand::Hotkey {
+                    keys: vec!["Win".into()],
+                }) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if !run_step(InputCommand::TypeText { text: app_q }) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                let _ = run_step(InputCommand::Hotkey {
+                    keys: vec!["Enter".into()],
+                });
+            });
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "handled": true,
+                    "layer": "desktop_input",
+                    "ok": true,
+                    "mode": "executed",
+                    "reply": format!("Searching Windows for \"{app_query}\" and opening it..."),
+                    "needs_confirmation": false,
+                    "steps": [{
+                        "layer": "desktop_input",
+                        "action": "windows_search_launch",
+                        "target": app_query,
+                        "verified": false,
+                        "detail": "Win -> type app name -> Enter"
+                    }]
+                })),
+            )
+                .into_response();
+        }
     }
     // Forward unmigrated commands (e.g., OCR click, 3B CDP browser goals) to sidecar if configured.
     if let Some(sidecar_addr) = state.sidecar_addr.as_deref() {
@@ -1712,6 +2292,954 @@ async fn workflows_outcome(
         Ok(item) => (StatusCode::OK, Json(item)).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct WorkflowReplayRequest {
+    #[serde(default)]
+    params: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WorkflowApproveRunRequest {
+    approval_token: String,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRunsQuery {
+    limit: Option<usize>,
+}
+
+async fn workflows_runs(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Query(q): Query<WorkflowRunsQuery>,
+) -> Response {
+    match state.workflows.list_runs(id, q.limit.unwrap_or(10)) {
+        Ok(runs) => (StatusCode::OK, Json(serde_json::json!({ "runs": runs }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkflowRecordFromTaskRequest {
+    task_id: String,
+    name: String,
+    #[serde(default)]
+    user_confirmed: bool,
+}
+
+async fn workflows_record_from_task(
+    State(state): State<AppState>,
+    Json(req): Json<WorkflowRecordFromTaskRequest>,
+) -> Response {
+    if !req.user_confirmed {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Explicit user confirmation (user_confirmed: true) is required to record a workflow."
+            })),
+        )
+            .into_response();
+    }
+    let clean_name = req.name.trim();
+    if clean_name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Workflow name is required." })),
+        )
+            .into_response();
+    }
+
+    let tasks = match state.experiences.list_experiences(100) {
+        Ok(list) => list,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+    let Some(task) = tasks.into_iter().find(|t| t.task_id == req.task_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("Task '{}' not found.", req.task_id) })),
+        )
+            .into_response();
+    };
+    if !task.verified {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Only verified tasks may be recorded as reusable workflows."
+            })),
+        )
+            .into_response();
+    }
+
+    let raw_steps: Vec<(String, String, String)> = task
+        .steps
+        .into_iter()
+        .map(|s| (s.action, s.target, s.method))
+        .collect();
+    let steps = match workflows::convert_recorded_steps(&raw_steps) {
+        Ok(s) => s,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+
+    match state
+        .workflows
+        .save_workflow(clean_name, &task.app_name, &task.interpreted_intent, steps)
+    {
+        Ok(wf) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "recorded": true,
+                "source_task_id": req.task_id,
+                "workflow": wf,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn workflows_delete(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    match state.workflows.delete_workflow(id) {
+        Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "deleted": true }))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Workflow not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+/// Reject path traversal (`..`), NUL bytes, and empty paths.
+fn validate_safe_file_path(path: &std::path::Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("File path cannot be empty.".to_string());
+    }
+    if raw.contains('\0') {
+        return Err("File path contains invalid NUL byte.".to_string());
+    }
+    for comp in path.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(format!("Path traversal ('..') rejected: '{}'", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Returns true if `path` or ANY existing ancestor directory in its chain
+/// is a symbolic link or Windows junction/reparse point.
+fn has_symlink_or_reparse_in_chain(path: &std::path::Path) -> bool {
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(ancestor) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Safe cross-volume copy with atomic `create_new(true)` no-overwrite.
+/// If interrupted or failing before finishing, removes the partial destination
+/// so the original source remains completely intact.
+fn safe_cross_volume_copy(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    interrupt_after_bytes: Option<usize>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut reader = std::fs::File::open(src)?;
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)?;
+
+    let res = (|| -> std::io::Result<()> {
+        let mut buf = [0u8; 8192];
+        let mut written = 0usize;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if let Some(limit) = interrupt_after_bytes {
+                if written + n > limit {
+                    let take = limit.saturating_sub(written);
+                    if take > 0 {
+                        writer.write_all(&buf[..take])?;
+                    }
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "Simulated cross-volume copy interruption.",
+                    ));
+                }
+            }
+            writer.write_all(&buf[..n])?;
+            written += n;
+        }
+        writer.sync_all()?;
+        Ok(())
+    })();
+
+    drop(writer);
+    if let Err(err) = res {
+        let _ = std::fs::remove_file(dst);
+        return Err(err);
+    }
+    std::fs::remove_file(src)?;
+    Ok(())
+}
+
+/// Explicit allowlist for `press_key` workflow steps.
+/// Prevents arbitrary model-generated text from becoming unrestricted keyboard input.
+fn is_allowed_workflow_key_combo(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split('+').map(str::trim).collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return false;
+    }
+    let key = parts[parts.len() - 1];
+    let mods = &parts[..parts.len() - 1];
+    for m in mods {
+        if !matches!(*m, "ctrl" | "control" | "alt" | "shift") {
+            return false;
+        }
+    }
+    matches!(
+        key,
+        "enter"
+            | "return"
+            | "tab"
+            | "space"
+            | "esc"
+            | "escape"
+            | "backspace"
+            | "delete"
+            | "del"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "f1"
+            | "f2"
+            | "f3"
+            | "f4"
+            | "f5"
+            | "f6"
+            | "f7"
+            | "f8"
+            | "f9"
+            | "f10"
+            | "f11"
+            | "f12"
+    ) || (key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Safely execute a `move_file` or `rename_file` workflow step with:
+/// - path traversal (`..`), NUL byte, and symlink/junction rejection
+/// - atomic no-overwrite safety (including cross-volume `create_new(true)` fallback)
+/// - pre-recorded Recovery Center journal entry (`journal_move`)
+/// - post-move verification via `action_state::reconcile_file_move`
+fn execute_safe_file_move(
+    recovery: &recovery::RecoveryStore,
+    operation: &str,
+    raw_target: &str,
+) -> (bool, bool, String) {
+    let Some((src, dst)) = action_state::parse_move_target(raw_target) else {
+        return (
+            false,
+            false,
+            "Invalid target format. Expected '<source> -> <destination>'.".to_string(),
+        );
+    };
+    if let Err(e) = validate_safe_file_path(&src) {
+        return (false, false, e);
+    }
+    if let Err(e) = validate_safe_file_path(&dst) {
+        return (false, false, e);
+    }
+    if has_symlink_or_reparse_in_chain(&src) {
+        return (
+            false,
+            false,
+            format!("Refusing to move across symlink or junction '{}'.", src.display()),
+        );
+    }
+    if !src.exists() {
+        return (
+            false,
+            false,
+            format!("Source file '{}' does not exist.", src.display()),
+        );
+    }
+    if dst.exists() || has_symlink_or_reparse_in_chain(&dst) {
+        return (
+            false,
+            false,
+            format!(
+                "Refusing to overwrite existing destination or traverse junction '{}'.",
+                dst.display()
+            ),
+        );
+    }
+
+    let op = if operation == "rename_file" {
+        "rename"
+    } else {
+        "move"
+    };
+    let entry = recovery.prepare_entry(
+        op,
+        &src.to_string_lossy(),
+        &dst.to_string_lossy(),
+        "journal_move",
+        "",
+        "Workflow replay file operation",
+    );
+    let entry_id = entry.ok().map(|e| e.id);
+
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                if let Some(id) = entry_id {
+                    let _ = recovery.update_status(id, "FAILED", &e.to_string());
+                }
+                return (false, false, format!("Could not create destination folder: {e}"));
+            }
+        }
+    }
+
+    if let Err(e) = std::fs::rename(&src, &dst) {
+        // Cross-volume fallback: atomic `create_new(true)` guarantees no overwrite race.
+        let is_cross_device = matches!(e.raw_os_error(), Some(17) | Some(18));
+        if is_cross_device {
+            if let Err(ce) = safe_cross_volume_copy(&src, &dst, None) {
+                if let Some(id) = entry_id {
+                    let _ = recovery.update_status(id, "FAILED", &ce.to_string());
+                }
+                return (false, false, format!("Cross-volume file {op} failed: {ce}"));
+            }
+        } else {
+            if let Some(id) = entry_id {
+                let _ = recovery.update_status(id, "FAILED", &e.to_string());
+            }
+            return (false, false, format!("File {op} failed: {e}"));
+        }
+    }
+
+    match action_state::reconcile_file_move(&src, &dst) {
+        action_state::ReconciliationOutcome::ConfirmedSucceeded(detail) => {
+            if let Some(id) = entry_id {
+                let _ = recovery.update_status(id, "COMPLETED", &detail);
+            }
+            (true, true, detail)
+        }
+        other => {
+            let detail = format!("Post-move verification inconclusive: {other:?}");
+            if let Some(id) = entry_id {
+                let _ = recovery.update_status(id, "FAILED", &detail);
+            }
+            (true, false, detail)
+        }
+    }
+}
+
+async fn execute_workflow_steps(
+    state: &AppState,
+    wf_id: i64,
+    wf_name: &str,
+    wf_app_name: &str,
+    run_id: i64,
+    snapshot_steps: &[workflows::WorkflowStep],
+    start_index: usize,
+    approved_step_number: Option<usize>,
+    mut step_results: Vec<workflows::WorkflowStepResult>,
+) -> Response {
+    let mut all_ok = true;
+    let mut overall_status = "succeeded";
+    let mut err_summary: Option<String> = None;
+    let mut next_idx = start_index;
+
+    // Ensure the independent physical ESC watcher runs for the entire duration of this workflow.
+    let workflow_esc_active = Arc::new(AtomicBool::new(true));
+    spawn_esc_watcher_for_active_work(state, Some(workflow_esc_active.clone()));
+    struct EscGuard(Arc<AtomicBool>);
+    impl Drop for EscGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _esc_guard = EscGuard(workflow_esc_active);
+
+    for (idx, step) in snapshot_steps.iter().enumerate().skip(start_index) {
+        let step_number = idx + 1;
+        next_idx = idx;
+
+        if state.computer.emergency_stop.is_stopped() {
+            #[cfg(windows)]
+            {
+                let backend = nexus_computer::Win32InputBackend::new();
+                let _ = state.computer.held_inputs.release_all(&backend);
+            }
+            all_ok = false;
+            overall_status = "cancelled";
+            err_summary = Some("Emergency stop triggered during workflow replay.".to_string());
+            step_results.push(workflows::WorkflowStepResult {
+                step_number,
+                action: step.action.clone(),
+                target: step.target.clone(),
+                status: "cancelled".to_string(),
+                verified: false,
+                detail: "Cancelled by emergency stop; held inputs released.".to_string(),
+                action_id: None,
+                elapsed_ms: 0,
+            });
+            break;
+        }
+
+        // Re-check safety gateway on every step; pause with a single-use step-bound challenge if needed.
+        let is_step_approved = approved_step_number == Some(step_number);
+        let eval = safety_gateway::evaluate_action(&safety_gateway::ActionEvaluationRequest {
+            input_source: "approved_plan".to_string(),
+            user_task: format!("Replay workflow {wf_name}"),
+            intended_operation: step.action.clone(),
+            target_label: step.action.clone(),
+            target_object: step.target.clone(),
+            explicit_fresh_approval: is_step_approved,
+        });
+
+        if eval.decision == "block" {
+            all_ok = false;
+            overall_status = "blocked";
+            err_summary = Some(format!("Step {step_number} ({}) blocked by safety gateway.", step.action));
+            step_results.push(workflows::WorkflowStepResult {
+                step_number,
+                action: step.action.clone(),
+                target: step.target.clone(),
+                status: "blocked".to_string(),
+                verified: false,
+                detail: eval.reason,
+                action_id: None,
+                elapsed_ms: 0,
+            });
+            break;
+        }
+
+        if eval.decision == "require_fresh_approval" && !is_step_approved {
+            let challenge = match state.workflows.issue_approval_challenge(
+                run_id,
+                step_number,
+                &step.action,
+                &step.target,
+                300,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+                }
+            };
+            let run = state
+                .workflows
+                .update_run_progress(
+                    run_id,
+                    "awaiting_approval",
+                    idx,
+                    &step_results,
+                    Some(&format!("Paused before step {step_number} ({}) awaiting one-time approval.", step.action)),
+                )
+                .ok();
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "awaiting_approval",
+                    "workflow_id": wf_id,
+                    "run_id": run_id,
+                    "next_step_index": idx,
+                    "requires_fresh_approval": true,
+                    "approval_challenge": challenge,
+                    "step_results": step_results,
+                    "run": run,
+                })),
+            )
+                .into_response();
+        }
+
+        let started = std::time::Instant::now();
+        let action_rec = state
+            .action_states
+            .create(&action_state::CreateActionExecRequest {
+                idempotency_key: Some(format!("wf:{run_id}:step:{step_number}")),
+                action_kind: format!("workflow:{}", step.action),
+                target: step.target.clone(),
+                requires_approval: false,
+            })
+            .ok();
+        let action_id = action_rec.as_ref().map(|r| r.id.clone());
+        if let Some(ref aid) = action_id {
+            let _ = state.action_states.transition(
+                aid,
+                &action_state::TransitionActionExecRequest {
+                    status: action_state::ActionExecStatus::Running,
+                    result_summary: Some(format!("Workflow '{wf_name}' step {step_number}.")),
+                },
+            );
+        }
+
+        let (step_ok, step_verified, step_detail) = match step.action.as_str() {
+            "open_app" => {
+                let res = orchestrator::run_rust_orchestrator(
+                    &orchestrator::OrchestratorRequest {
+                        message: format!("open {}", step.target),
+                        input_source: "user_typed".to_string(),
+                    },
+                    true,
+                );
+                if res.handled && res.ok {
+                    #[cfg(windows)]
+                    {
+                        let ver = verifier::verify_window_opened(
+                            &[],
+                            &[step.target.as_str()],
+                            std::time::Duration::from_millis(2500),
+                        )
+                        .await;
+                        (true, ver.verified, ver.detail)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        (true, true, res.reply)
+                    }
+                } else {
+                    (false, false, res.reply)
+                }
+            }
+            "open_url" => {
+                let res = orchestrator::run_rust_orchestrator(
+                    &orchestrator::OrchestratorRequest {
+                        message: format!("open {}", step.target),
+                        input_source: "user_typed".to_string(),
+                    },
+                    true,
+                );
+                (res.handled && res.ok, res.handled && res.ok, res.reply)
+            }
+            "search_web" | "search_song" => {
+                let msg = if step.action == "search_song" {
+                    format!("open spotify and play {}", step.target)
+                } else {
+                    format!("search {} on google", step.target)
+                };
+                let res = orchestrator::run_rust_orchestrator(
+                    &orchestrator::OrchestratorRequest {
+                        message: msg,
+                        input_source: "user_typed".to_string(),
+                    },
+                    true,
+                );
+                (res.handled && res.ok, res.handled && res.ok, res.reply)
+            }
+            "type_text" => {
+                let res = orchestrator::run_rust_orchestrator(
+                    &orchestrator::OrchestratorRequest {
+                        message: format!("type {}", step.target),
+                        input_source: "user_typed".to_string(),
+                    },
+                    true,
+                );
+                (res.handled && res.ok, res.handled && res.ok, res.reply)
+            }
+            "press_key" => {
+                if !is_allowed_workflow_key_combo(&step.target) {
+                    (
+                        false,
+                        false,
+                        format!("Rejected key combo '{}' — not in explicit keyboard allowlist.", step.target),
+                    )
+                } else {
+                    let res = orchestrator::run_rust_orchestrator(
+                        &orchestrator::OrchestratorRequest {
+                            message: format!("press {}", step.target),
+                            input_source: "user_typed".to_string(),
+                        },
+                        true,
+                    );
+                    (res.handled && res.ok, res.handled && res.ok, res.reply)
+                }
+            }
+            "focus_search" => {
+                let res = orchestrator::run_rust_orchestrator(
+                    &orchestrator::OrchestratorRequest {
+                        message: "press ctrl+l".to_string(),
+                        input_source: "user_typed".to_string(),
+                    },
+                    true,
+                );
+                (res.handled && res.ok, res.handled && res.ok, res.reply)
+            }
+            "move_file" | "rename_file" => {
+                execute_safe_file_move(&state.recovery, step.action.as_str(), &step.target)
+            }
+            "wait_window" | "verify_state" => {
+                #[cfg(windows)]
+                {
+                    let ver = verifier::verify_window_opened(
+                        &[],
+                        &[step.target.as_str()],
+                        std::time::Duration::from_millis(2500),
+                    )
+                    .await;
+                    (ver.verified, ver.verified, ver.detail)
+                }
+                #[cfg(not(windows))]
+                {
+                    (false, false, "Window verification requires Windows.".to_string())
+                }
+            }
+            "click_target" | "click_play" => {
+                let lookup_target = if step.action == "click_play" && step.target.trim().is_empty() {
+                    "Play"
+                } else {
+                    step.target.as_str()
+                };
+                #[cfg(windows)]
+                {
+                    if !state.computer.enabled.load(Ordering::SeqCst)
+                        || state.computer.emergency_stop.is_stopped()
+                    {
+                        (false, false, "Computer control is disabled or emergency-stopped.".to_string())
+                    } else {
+                        let detected = target_detector::detect_target(lookup_target).await;
+                        if !detected.found {
+                            (false, false, detected.detail)
+                        } else if let Ok(live_window) = nexus_computer::capture_foreground_window() {
+                            let expected_app = wf_app_name.trim().to_ascii_lowercase();
+                            let is_generic_play = step.action == "click_play";
+                            let window_mismatch = is_generic_play
+                                && !expected_app.is_empty()
+                                && !live_window.title.to_ascii_lowercase().contains(&expected_app)
+                                && !live_window.exe_name.to_ascii_lowercase().contains(&expected_app);
+                            if live_window.blocked {
+                                (false, false, "Foreground window is protected.".to_string())
+                            } else if window_mismatch {
+                                (
+                                    false,
+                                    false,
+                                    format!(
+                                        "Refusing generic click_play: active window '{}' does not match workflow app '{}'.",
+                                        live_window.title, wf_app_name
+                                    ),
+                                )
+                            } else {
+                                let unlocked = nexus_computer::is_desktop_unlocked();
+                                state.computer.session_gate.approve_for_session(&live_window.exe_name);
+                                let bound = BoundTargetWindow {
+                                    expected_hwnd: live_window.hwnd,
+                                    expected_pid: live_window.pid,
+                                    expected_exe: live_window.exe_name.clone(),
+                                    is_builtin_allowlisted: false,
+                                };
+                                let backend = nexus_computer::Win32InputBackend::new();
+                                let click_cmd = InputCommand::MouseClick {
+                                    x: detected.x,
+                                    y: detected.y,
+                                    button: nexus_computer::MouseButton::Left,
+                                };
+                                match state.computer.engine.validate_and_dispatch(
+                                    &backend,
+                                    &click_cmd,
+                                    &bound,
+                                    &live_window,
+                                    &state.computer.emergency_stop,
+                                    &state.computer.session_gate,
+                                    unlocked,
+                                    false,
+                                    "",
+                                ) {
+                                    Ok(()) => (
+                                        true,
+                                        true,
+                                        format!("Clicked '{}' via {:?} ({}, {}).", detected.label, detected.method, detected.x, detected.y),
+                                    ),
+                                    Err(err) => (false, false, format!("Click rejected: {err:?}")),
+                                }
+                            }
+                        } else {
+                            (false, false, "Could not inspect foreground window.".to_string())
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    (false, false, "Smart click requires Windows.".to_string())
+                }
+            }
+            other => (
+                false,
+                false,
+                format!("Live executor for workflow action '{other}' is not yet implemented."),
+            ),
+        };
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        // Workflow confidence only increases when the step both executed AND verified!
+        let step_fully_verified = step_ok && step_verified;
+        if let Some(ref aid) = action_id {
+            let _ = state.action_states.transition(
+                aid,
+                &action_state::TransitionActionExecRequest {
+                    status: if step_ok {
+                        action_state::ActionExecStatus::Succeeded
+                    } else {
+                        action_state::ActionExecStatus::Failed
+                    },
+                    result_summary: Some(step_detail.clone()),
+                },
+            );
+        }
+
+        step_results.push(workflows::WorkflowStepResult {
+            step_number,
+            action: step.action.clone(),
+            target: step.target.clone(),
+            status: if step_fully_verified {
+                "succeeded".to_string()
+            } else {
+                "failed".to_string()
+            },
+            verified: step_verified,
+            detail: step_detail.clone(),
+            action_id,
+            elapsed_ms,
+        });
+
+        next_idx = idx + 1;
+        if !step_fully_verified {
+            all_ok = false;
+            overall_status = "failed";
+            err_summary = Some(format!(
+                "Step {step_number} ({}) failed verification: {step_detail}",
+                step.action
+            ));
+            break;
+        }
+    }
+
+    let _ = state.workflows.record_outcome(wf_id, all_ok);
+    let run = state
+        .workflows
+        .update_run_progress(run_id, overall_status, next_idx, &step_results, err_summary.as_deref())
+        .ok();
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": overall_status,
+            "workflow_id": wf_id,
+            "run_id": run_id,
+            "all_ok": all_ok,
+            "step_results": step_results,
+            "run": run,
+            "error": err_summary,
+        })),
+    )
+        .into_response()
+}
+
+async fn workflows_replay(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<WorkflowReplayRequest>,
+) -> Response {
+    let wf = match state.workflows.get_workflow(id) {
+        Ok(w) => w,
+        Err(e) => {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+
+    let idem_key = req
+        .idempotency_key
+        .as_deref()
+        .or_else(|| headers.get("x-nexus-idempotency-key").and_then(|v| v.to_str().ok()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Duplicate idempotency key check before creating a new run.
+    if let Some(key) = idem_key {
+        if let Ok(Some(existing)) = state.workflows.get_run_by_idempotency_key(key) {
+            let status = if existing.status == "succeeded" {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            return (
+                status,
+                Json(serde_json::json!({
+                    "status": existing.status,
+                    "workflow_id": existing.workflow_id,
+                    "run_id": existing.id,
+                    "duplicate_prevented": true,
+                    "step_results": existing.step_results,
+                    "run": existing,
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    // Substitute params and reject ANY missing `{placeholder}` before running.
+    let snapshot_steps = workflows::instantiate_steps(&wf.steps, &req.params);
+    let missing = workflows::find_missing_placeholders(&snapshot_steps);
+    if !missing.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "status": "invalid_params",
+                "error": format!("Missing required parameter(s): {}", missing.join(", ")),
+                "missing_params": missing,
+            })),
+        )
+            .into_response();
+    }
+
+    // Validate schema/allowlist without ever accepting a bare boolean approval.
+    if let Err(e) = adaptive_planner::prepare_verified_replay(
+        &state.workflows,
+        id,
+        &req.params,
+        &format!("Replay workflow {}", wf.name),
+        "approved_plan",
+        false,
+    ) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response();
+    }
+
+    let run = match state
+        .workflows
+        .start_run(id, wf.version, idem_key, &req.params, &snapshot_steps)
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "status": "conflict",
+                    "duplicate_prevented": true,
+                    "error": e,
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    execute_workflow_steps(
+        &state,
+        id,
+        &wf.name,
+        &wf.app_name,
+        run.id,
+        &run.snapshot_steps,
+        0,
+        None,
+        Vec::new(),
+    )
+    .await
+}
+
+async fn workflows_run_approve(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<i64>,
+    Json(req): Json<WorkflowApproveRunRequest>,
+) -> Response {
+    let run = match state.workflows.get_run(run_id) {
+        Ok(r) => r,
+        Err(e) => {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    };
+    if run.status != "awaiting_approval" {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": format!("Run {run_id} is in state '{}', not awaiting_approval.", run.status)
+            })),
+        )
+            .into_response();
+    }
+    let Some(pending_step) = run.snapshot_steps.get(run.next_step_index) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "No pending step found for this run." })),
+        )
+            .into_response();
+    };
+    let step_number = run.next_step_index + 1;
+
+    // Atomically verify & consume the single-use step-bound approval token.
+    if let Err(e) = state.workflows.consume_approval_challenge(
+        &req.approval_token,
+        run_id,
+        step_number,
+        &pending_step.action,
+        &pending_step.target,
+    ) {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": e }))).into_response();
+    }
+
+    let (wf_name, wf_app_name) = state
+        .workflows
+        .get_workflow(run.workflow_id)
+        .map(|w| (w.name, w.app_name))
+        .unwrap_or_else(|_| (format!("workflow_{}", run.workflow_id), String::new()));
+
+    let _ = state.workflows.update_run_progress(
+        run_id,
+        "running",
+        run.next_step_index,
+        &run.step_results,
+        None,
+    );
+
+    // Resume directly at `run.next_step_index` — earlier completed steps NEVER execute again!
+    execute_workflow_steps(
+        &state,
+        run.workflow_id,
+        &wf_name,
+        &wf_app_name,
+        run_id,
+        &run.snapshot_steps,
+        run.next_step_index,
+        Some(step_number),
+        run.step_results,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1925,6 +3453,71 @@ async fn action_exec_retry(
 ) -> Response {
     match state.action_states.retry(&id) {
         Ok(item) => (StatusCode::OK, Json(item)).into_response(),
+        Err(e) => action_state_err_response(e),
+    }
+}
+
+async fn action_exec_reconcile(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let rec = match state.action_states.get(&id) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return action_state_err_response(action_state::ActionStateError::NotFound(format!(
+                "Action '{id}' not found"
+            )));
+        }
+        Err(e) => return action_state_err_response(e),
+    };
+    if rec.status != action_state::ActionExecStatus::Unknown {
+        return action_state_err_response(action_state::ActionStateError::Conflict(format!(
+            "Cannot reconcile action '{id}' in state {}. Only UNKNOWN actions may be reconciled.",
+            rec.status.as_str()
+        )));
+    }
+
+    let kind = rec.action_kind.to_ascii_lowercase();
+    let outcome = if kind.contains("file_move") || kind.contains("move") {
+        match action_state::parse_move_target(&rec.target) {
+            Some((src, dst)) => action_state::reconcile_file_move(&src, &dst),
+            None => action_state::ReconciliationOutcome::StillUnknown(
+                "Could not parse source and destination from action target.".into(),
+            ),
+        }
+    } else if kind.contains("open_url") || kind.contains("navigate") {
+        let urls = cdp_client::list_tabs(9222)
+            .await
+            .ok()
+            .map(|tabs| tabs.into_iter().map(|t| t.url).collect::<Vec<_>>());
+        action_state::reconcile_browser_navigation(&rec.target, urls.as_deref())
+    } else if kind.contains("open_app") || kind.contains("launch") {
+        #[cfg(windows)]
+        let titles: Option<Vec<String>> = Some(
+            nexus_computer::list_open_windows()
+                .into_iter()
+                .map(|w| w.title)
+                .collect(),
+        );
+        #[cfg(not(windows))]
+        let titles: Option<Vec<String>> = None;
+        action_state::reconcile_app_launch(&rec.target, titles.as_deref(), None)
+    } else {
+        action_state::ReconciliationOutcome::StillUnknown(format!(
+            "No automatic reconciler for action_kind '{}'. Manual inspection required.",
+            rec.action_kind
+        ))
+    };
+
+    match state.action_states.resolve_unknown(&id, &outcome) {
+        Ok(item) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "execution": item,
+                "reconciliation": outcome,
+            })),
+        )
+            .into_response(),
         Err(e) => action_state_err_response(e),
     }
 }
@@ -2741,9 +4334,388 @@ async fn observe_screen_ocr() -> Response {
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.model_manager.unload_managed();
     state.offline_llm.stop();
     state.shutdown_signal.notify_waiters();
     Json(serde_json::json!({ "status": "shutting_down", "engine": "rust" }))
+}
+
+async fn runtime_status_handler(
+    State(state): State<AppState>,
+) -> Json<inference_runtime::ModelManagerSnapshot> {
+    Json(state.model_manager.status().await)
+}
+
+#[derive(Deserialize)]
+struct RuntimeChatRequest {
+    messages: Vec<inference_runtime::UnifiedChatMessage>,
+    #[serde(default)]
+    preferred_model: Option<String>,
+    #[serde(default = "default_offline_max_tokens")]
+    max_tokens: u32,
+    #[serde(default = "default_allow_fallback")]
+    allow_fallback: bool,
+}
+
+fn default_allow_fallback() -> bool {
+    true
+}
+
+async fn runtime_chat_handler(
+    State(state): State<AppState>,
+    Json(req): Json<RuntimeChatRequest>,
+) -> Response {
+    let pref = inference_runtime::RuntimePreference {
+        primary: state.model_manager.config.primary_runtime,
+        allow_fallback: req.allow_fallback,
+    };
+    match state
+        .model_manager
+        .generate(&req.messages, req.preferred_model.as_deref(), req.max_tokens, &pref)
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => {
+            let status = match err {
+                inference_runtime::RuntimeError::ConnectionUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+                inference_runtime::RuntimeError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
+                inference_runtime::RuntimeError::ModelMissing(_) => StatusCode::NOT_FOUND,
+                inference_runtime::RuntimeError::LoadFailed(_) => StatusCode::SERVICE_UNAVAILABLE,
+                inference_runtime::RuntimeError::GenerationError(_) => StatusCode::BAD_GATEWAY,
+            };
+            (
+                status,
+                Json(serde_json::json!({
+                    "error": err.message(),
+                    "kind": err,
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn runtime_unload_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let stopped = state.model_manager.unload_managed();
+    Json(serde_json::json!({
+        "ok": true,
+        "managed_llama_stopped": stopped,
+        "external_ollama_untouched": true,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AppsQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn discovered_apps_handler(Query(q): Query<AppsQuery>) -> Json<serde_json::Value> {
+    let apps = app_discovery::list_cached_apps(q.refresh);
+    Json(serde_json::json!({ "count": apps.len(), "apps": apps }))
+}
+
+#[derive(Deserialize)]
+struct SmartClickRequest {
+    target_name: String,
+    #[serde(default = "default_planner_source")]
+    input_source: String,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    explicit_fresh_approval: bool,
+}
+
+async fn smart_click_handler(
+    State(state): State<AppState>,
+    Json(req): Json<SmartClickRequest>,
+) -> Response {
+    let eval = safety_gateway::evaluate_action(&safety_gateway::ActionEvaluationRequest {
+        intended_operation: "click_target".to_string(),
+        target_label: req.target_name.clone(),
+        target_object: req.target_name.clone(),
+        user_task: format!("click {}", req.target_name),
+        input_source: req.input_source.clone(),
+        explicit_fresh_approval: req.explicit_fresh_approval,
+    });
+    if eval.decision == "block" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "blocked": true, "reason": eval.reason })),
+        )
+            .into_response();
+    }
+    if eval.decision == "require_fresh_approval" && !req.explicit_fresh_approval {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false,
+                "needs_confirmation": true,
+                "reason": eval.reason
+            })),
+        )
+            .into_response();
+    }
+
+    let detected = target_detector::detect_target(&req.target_name).await;
+    if !detected.found {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "target": detected })),
+        )
+            .into_response();
+    }
+    if req.dry_run {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "dry_run": true, "target": detected })),
+        )
+            .into_response();
+    }
+
+    #[cfg(windows)]
+    {
+        if !state.computer.enabled.load(Ordering::SeqCst)
+            || state.computer.emergency_stop.is_stopped()
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": "Computer control is disabled or emergency-stopped.",
+                    "target": detected
+                })),
+            )
+                .into_response();
+        }
+        let unlocked = nexus_computer::is_desktop_unlocked();
+        let Ok(live_window) = nexus_computer::capture_foreground_window() else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": "Could not inspect foreground window." })),
+            )
+                .into_response();
+        };
+        if live_window.blocked {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "ok": false, "error": "Foreground window is protected." })),
+            )
+                .into_response();
+        }
+        state.computer.session_gate.approve_for_session(&live_window.exe_name);
+        let bound = BoundTargetWindow {
+            expected_hwnd: live_window.hwnd,
+            expected_pid: live_window.pid,
+            expected_exe: live_window.exe_name.clone(),
+            is_builtin_allowlisted: false,
+        };
+        let backend = nexus_computer::Win32InputBackend::new();
+        let click_cmd = InputCommand::MouseClick {
+            x: detected.x,
+            y: detected.y,
+            button: nexus_computer::MouseButton::Left,
+        };
+        if let Err(err) = state.computer.engine.validate_and_dispatch(
+            &backend,
+            &click_cmd,
+            &bound,
+            &live_window,
+            &state.computer.emergency_stop,
+            &state.computer.session_gate,
+            unlocked,
+            false,
+            "",
+        ) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "ok": false, "error": format!("{err:?}"), "target": detected })),
+            )
+                .into_response();
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "clicked": true, "target": detected })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct CdpActivateTabRequest {
+    #[serde(default = "default_cdp_port")]
+    port: u16,
+    #[serde(default)]
+    target_id: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+}
+
+fn default_cdp_port() -> u16 {
+    9222
+}
+
+async fn cdp_activate_tab_handler(Json(req): Json<CdpActivateTabRequest>) -> Response {
+    let target_id = if let Some(id) = req.target_id.filter(|s| !s.trim().is_empty()) {
+        id
+    } else if let Some(q) = req.query.as_deref() {
+        let tabs = match cdp_client::list_tabs(req.port).await {
+            Ok(t) => t,
+            Err(e) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({ "ok": false, "error": e })),
+                )
+                    .into_response();
+            }
+        };
+        match cdp_client::find_tab_by_query(&tabs, q) {
+            Some(tab) => tab.id,
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "ok": false, "error": format!("No tab matched \"{q}\".") })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Provide target_id or query." })),
+        )
+            .into_response();
+    };
+
+    match cdp_client::activate_tab(req.port, &target_id).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "activated_id": target_id })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExperienceListQuery {
+    #[serde(default = "default_exp_limit")]
+    limit: usize,
+}
+
+fn default_exp_limit() -> usize {
+    25
+}
+
+#[derive(Deserialize)]
+struct ExperienceSearchQuery {
+    q: String,
+    #[serde(default = "default_exp_search_limit")]
+    limit: usize,
+}
+
+fn default_exp_search_limit() -> usize {
+    10
+}
+
+#[derive(Deserialize)]
+struct ExperienceFeedbackRequest {
+    task_id: String,
+    #[serde(default)]
+    step_id: Option<i64>,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct ExperienceRuleToggleRequest {
+    enabled: bool,
+}
+
+async fn experience_list_handler(
+    State(state): State<AppState>,
+    Query(q): Query<ExperienceListQuery>,
+) -> Response {
+    let tasks = state.experiences.list_experiences(q.limit).unwrap_or_default();
+    let stats = state.experiences.stats().unwrap_or_else(|_| serde_json::json!({}));
+    (StatusCode::OK, Json(serde_json::json!({ "stats": stats, "tasks": tasks }))).into_response()
+}
+
+async fn experience_search_handler(
+    State(state): State<AppState>,
+    Query(q): Query<ExperienceSearchQuery>,
+) -> Response {
+    match state.experiences.retrieve_similar(&q.q, q.limit) {
+        Ok(tasks) => (StatusCode::OK, Json(serde_json::json!({ "tasks": tasks }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn experience_feedback_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ExperienceFeedbackRequest>,
+) -> Response {
+    let screen_note = inspect_screen_on_failure("");
+    let enriched = format!("{} | {}", req.message.trim(), screen_note);
+    match state
+        .experiences
+        .record_feedback(&req.task_id, req.step_id, &enriched)
+    {
+        Ok(fb) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "feedback": fb,
+                "screen_diagnosis": screen_note,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn experience_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.experiences.delete_experience(&id) {
+        Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "deleted": true, "task_id": id }))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Experience not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn experience_rules_list_handler(State(state): State<AppState>) -> Response {
+    match state.experiences.list_rules() {
+        Ok(rules) => (StatusCode::OK, Json(serde_json::json!({ "rules": rules }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn experience_rule_toggle_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<ExperienceRuleToggleRequest>,
+) -> Response {
+    match state.experiences.set_rule_enabled(id, req.enabled) {
+        Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "id": id, "enabled": req.enabled }))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Rule not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn experience_rule_delete_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    match state.experiences.delete_rule(id) {
+        Ok(true) => (StatusCode::OK, Json(serde_json::json!({ "deleted": true, "id": id }))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Rule not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2810,6 +4782,193 @@ async fn offline_llm_chat(
     }
 }
 
+#[derive(Deserialize)]
+struct VerifyWindowRequest {
+    expect: String, // "opened" | "closed"
+    #[serde(default)]
+    exe_hints: Vec<String>,
+    #[serde(default)]
+    title_hints: Vec<String>,
+    #[serde(default = "default_verify_timeout_ms")]
+    timeout_ms: u64,
+    #[serde(default)]
+    ocr_fallback_hint: Option<String>,
+}
+
+fn default_verify_timeout_ms() -> u64 {
+    3500
+}
+
+async fn verify_window_handler(Json(req): Json<VerifyWindowRequest>) -> Response {
+    let exe_refs: Vec<&str> = req.exe_hints.iter().map(String::as_str).collect();
+    let title_refs: Vec<&str> = req.title_hints.iter().map(String::as_str).collect();
+    let timeout = std::time::Duration::from_millis(req.timeout_ms.clamp(200, 10_000));
+    let mut res = if req.expect.eq_ignore_ascii_case("closed") {
+        verifier::verify_window_closed(&exe_refs, &title_refs, timeout).await
+    } else {
+        verifier::verify_window_opened(&exe_refs, &title_refs, timeout).await
+    };
+    if !res.verified {
+        if let Some(hint) = req
+            .ocr_fallback_hint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let ocr_res = verifier::verify_screen_contains_ocr(hint).await;
+            if ocr_res.verified {
+                res = ocr_res;
+            }
+        }
+    }
+    (StatusCode::OK, Json(res)).into_response()
+}
+
+#[derive(Deserialize)]
+struct MemoryRetrieveRequest {
+    query: String,
+    #[serde(default)]
+    service_hint: Option<String>,
+    #[serde(default = "default_memory_hits")]
+    max_hits: usize,
+}
+
+fn default_memory_hits() -> usize {
+    memory_retrieval::DEFAULT_MAX_HISTORY_HITS
+}
+
+async fn memory_retrieve_handler(
+    State(state): State<AppState>,
+    Json(req): Json<MemoryRetrieveRequest>,
+) -> Response {
+    let bundle = memory_retrieval::retrieve_memory_context(
+        &state.conversations,
+        &state.workflows,
+        &req.query,
+        req.service_hint.as_deref(),
+        req.max_hits,
+    );
+    let formatted = bundle.format_prompt_context();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "bundle": bundle,
+            "formatted_context": formatted,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct PlannerProposeRequest {
+    goal: String,
+    #[serde(default = "default_planner_source")]
+    input_source: String,
+    #[serde(default)]
+    preferred_model: Option<String>,
+    #[serde(default)]
+    use_llama_primary: bool,
+    #[serde(default)]
+    explicit_fresh_approval: bool,
+}
+
+fn default_planner_source() -> String {
+    "user_typed".to_string()
+}
+
+async fn planner_propose_handler(
+    State(state): State<AppState>,
+    Json(req): Json<PlannerProposeRequest>,
+) -> Response {
+    let mem = memory_retrieval::retrieve_memory_context(
+        &state.conversations,
+        &state.workflows,
+        &req.goal,
+        None,
+        3,
+    );
+    let mem_block = mem.format_prompt_context();
+    let allowed = adaptive_planner::ALLOWED_PLAN_ACTIONS.join(", ");
+    let mut sys = format!(
+        "You are a desktop task planner. Output ONLY a single JSON object matching:\n\
+         {{\"intent\":\"...\",\"application\":\"...\",\"steps\":[{{\"action\":\"...\",\"target\":\"...\",\"precondition\":\"...\",\"postcondition\":\"...\"}}]}}\n\
+         Allowed actions ONLY: {allowed}.\n\
+         Never output shell commands, scripts, or markdown fences."
+    );
+    if !mem_block.is_empty() {
+        sys.push_str("\n\n");
+        sys.push_str(&mem_block);
+    }
+
+    let messages = vec![
+        inference_runtime::UnifiedChatMessage {
+            role: "system".into(),
+            content: sys,
+        },
+        inference_runtime::UnifiedChatMessage {
+            role: "user".into(),
+            content: req.goal.clone(),
+        },
+    ];
+    let pref = inference_runtime::RuntimePreference {
+        primary: if req.use_llama_primary {
+            inference_runtime::RuntimeKind::LlamaCpp
+        } else {
+            inference_runtime::RuntimeKind::Ollama
+        },
+        allow_fallback: true,
+    };
+    let llm_res = match inference_runtime::chat_unified(
+        &state.offline_llm,
+        &messages,
+        req.preferred_model.as_deref(),
+        400,
+        &pref,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": err })),
+            )
+                .into_response();
+        }
+    };
+
+    match adaptive_planner::validate_plan_json(
+        &llm_res.reply,
+        &req.goal,
+        &req.input_source,
+        req.explicit_fresh_approval,
+    ) {
+        Ok(report) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "runtime": llm_res.runtime,
+                "model": llm_res.model,
+                "latency_ms": llm_res.latency_ms,
+                "memory_hits": mem.relevant_history.len(),
+                "plan": report,
+            })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "ok": false,
+                "runtime": llm_res.runtime,
+                "model": llm_res.model,
+                "latency_ms": llm_res.latency_ms,
+                "error": err,
+                "raw_reply": llm_res.reply,
+            })),
+        )
+            .into_response(),
+    }
+}
+
 pub fn build_router(state: AppState) -> Router {
     let origins: Vec<HeaderValue> = ALLOWED_CORS_ORIGINS
         .iter()
@@ -2863,6 +5022,10 @@ pub fn build_router(state: AppState) -> Router {
             post(action_exec_transition),
         )
         .route("/api/actions/executions/{id}/retry", post(action_exec_retry))
+        .route(
+            "/api/actions/executions/{id}/reconcile",
+            post(action_exec_reconcile),
+        )
         .route("/api/computer/windows", get(computer_list_windows))
         .route("/api/computer/window-action", post(computer_window_action))
         .route("/api/computer/desktop-info", get(computer_desktop_info))
@@ -2872,7 +5035,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/registry", get(registry_list).post(registry_upsert))
         .route("/api/registry/{id}", delete(registry_delete))
         .route("/api/workflows", get(workflows_list).post(workflows_save))
+        .route("/api/workflows/record-from-task", post(workflows_record_from_task))
+        .route("/api/workflows/{id}", delete(workflows_delete))
         .route("/api/workflows/{id}/instantiate", post(workflows_instantiate))
+        .route("/api/workflows/{id}/replay", post(workflows_replay))
+        .route("/api/workflows/runs/{run_id}/approve", post(workflows_run_approve))
+        .route("/api/workflows/{id}/runs", get(workflows_runs))
         .route("/api/workflows/{id}/outcome", post(workflows_outcome))
         .route("/api/learning/corrections", get(learning_list).post(learning_upsert))
         .route("/api/learning/corrections/{id}", delete(learning_delete))
@@ -2880,6 +5048,21 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/offline-llm/start", post(offline_llm_start))
         .route("/api/offline-llm/stop", post(offline_llm_stop))
         .route("/api/offline-llm/chat", post(offline_llm_chat))
+        .route("/api/runtime/status", get(runtime_status_handler))
+        .route("/api/runtime/chat", post(runtime_chat_handler))
+        .route("/api/runtime/unload", post(runtime_unload_handler))
+        .route("/api/apps/discovered", get(discovered_apps_handler))
+        .route("/api/computer/smart-click", post(smart_click_handler))
+        .route("/api/cdp/tabs/activate", post(cdp_activate_tab_handler))
+        .route("/api/experience/tasks", get(experience_list_handler))
+        .route("/api/experience/search", get(experience_search_handler))
+        .route("/api/experience/feedback", post(experience_feedback_handler))
+        .route("/api/experience/tasks/{id}", delete(experience_delete_handler))
+        .route("/api/experience/rules", get(experience_rules_list_handler))
+        .route("/api/experience/rules/{id}", axum::routing::patch(experience_rule_toggle_handler).delete(experience_rule_delete_handler))
+        .route("/api/verify/window", post(verify_window_handler))
+        .route("/api/memory/retrieve", post(memory_retrieve_handler))
+        .route("/api/planner/propose", post(planner_propose_handler))
         .route("/api/recovery", get(recovery_list))
         .route("/api/recovery/record", post(recovery_record))
         .route("/api/recovery/{id}/status", post(recovery_update_status))
@@ -3183,5 +5366,147 @@ mod tests {
             app.oneshot(blocked_by_stop).await.unwrap().status(),
             StatusCode::CONFLICT
         );
+    }
+
+    #[test]
+    fn workflow_safe_file_move_journals_verifies_and_refuses_overwrite() {
+        let dir = std::env::temp_dir().join(format!(
+            "nexus_wf_move_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("note.txt");
+        let dst = dir.join("moved_note.txt");
+        std::fs::write(&src, "hello").unwrap();
+
+        let rec_store = recovery::RecoveryStore::open_in_memory().unwrap();
+        let target = format!("{} -> {}", src.display(), dst.display());
+
+        // Safe move succeeds, records journal entry, verifies src gone & dst present.
+        let (ok, verified, _detail) = execute_safe_file_move(&rec_store, "move_file", &target);
+        assert!(ok && verified);
+        assert!(!src.exists() && dst.exists());
+        let entries = rec_store.list_entries(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, "COMPLETED");
+
+        // Refuses overwrite if both source & destination exist.
+        std::fs::write(&src, "conflict").unwrap();
+        let (ok2, verified2, detail2) = execute_safe_file_move(&rec_store, "move_file", &target);
+        assert!(!ok2 && !verified2);
+        assert!(detail2.to_ascii_lowercase().contains("overwrite"));
+
+        // Undo restores original file cleanly after removing conflicting src.
+        std::fs::remove_file(&src).unwrap();
+        let undone = rec_store.undo_entry(entries[0].id).unwrap();
+        assert_eq!(undone.status, "UNDONE");
+        assert!(src.exists() && !dst.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase35_file_security_key_allowlist_and_journal_crash_recovery() {
+        // 1. Path traversal & NUL rejection
+        assert!(validate_safe_file_path(std::path::Path::new("..\\secret.txt")).is_err());
+        assert!(validate_safe_file_path(std::path::Path::new("foo\0bar.txt")).is_err());
+        assert!(validate_safe_file_path(std::path::Path::new("docs/report.pdf")).is_ok());
+
+        // 2. Explicit keyboard allowlist
+        assert!(is_allowed_workflow_key_combo("ctrl+l"));
+        assert!(is_allowed_workflow_key_combo("alt+f4"));
+        assert!(is_allowed_workflow_key_combo("Enter"));
+        assert!(!is_allowed_workflow_key_combo("run powershell rm -rf /"));
+        assert!(!is_allowed_workflow_key_combo("win+r"));
+
+        // 3. Recovery journal crash reconciliation from disk state
+        let dir = std::env::temp_dir().join(format!(
+            "nexus_p35_rec_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("orig.txt");
+        let dst = dir.join("dest.txt");
+        std::fs::write(&src, "payload").unwrap();
+
+        let rec_store = recovery::RecoveryStore::open_in_memory().unwrap();
+        let e = rec_store
+            .prepare_entry("move", &src.to_string_lossy(), &dst.to_string_lossy(), "journal_move", "", "test")
+            .unwrap();
+
+        // Crash after PREPARED, before moving -> FAILED
+        assert_eq!(rec_store.reconcile_journal_entry(e.id).unwrap().status, "FAILED");
+
+        // Crash immediately after moving, before journal update -> COMPLETED
+        std::fs::rename(&src, &dst).unwrap();
+        assert_eq!(rec_store.reconcile_journal_entry(e.id).unwrap().status, "COMPLETED");
+
+        // Crash during undo (source recreated after move) -> FAILED conflict, never overwrites!
+        std::fs::write(&src, "new user file").unwrap();
+        assert!(matches!(rec_store.undo_entry(e.id), Err(recovery::UndoError::Conflict(_))));
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "new user file");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase35_three_edge_cases_copy_interrupt_junction_chain_and_double_undo() {
+        let dir = std::env::temp_dir().join(format!(
+            "nexus_p35_edge_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Edge case 1: Cross-volume copy interrupted halfway leaves source intact & cleans partial dst.
+        let src = dir.join("big.bin");
+        let dst = dir.join("big_copy.bin");
+        std::fs::write(&src, vec![b'A'; 4096]).unwrap();
+        let res = safe_cross_volume_copy(&src, &dst, Some(512));
+        assert!(res.is_err());
+        assert!(src.exists(), "source must remain intact after interrupted copy");
+        assert!(!dst.exists(), "partial destination must be removed after interrupted copy");
+
+        // Edge case 2: Parent directory junction (Windows) detected in full path chain.
+        #[cfg(windows)]
+        {
+            let real_dir = dir.join("real_target");
+            let junc_dir = dir.join("junction_parent");
+            std::fs::create_dir_all(&real_dir).unwrap();
+            let mk = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &junc_dir.to_string_lossy(), &real_dir.to_string_lossy()])
+                .output();
+            if mk.map(|o| o.status.success()).unwrap_or(false) {
+                let nested_dst = junc_dir.join("child.txt");
+                assert!(has_symlink_or_reparse_in_chain(&nested_dst));
+                let rec = recovery::RecoveryStore::open_in_memory().unwrap();
+                let target = format!("{} -> {}", src.display(), nested_dst.display());
+                let (ok, verified, detail) = execute_safe_file_move(&rec, "move_file", &target);
+                assert!(!ok && !verified);
+                assert!(detail.to_ascii_lowercase().contains("junction"));
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "rmdir", &junc_dir.to_string_lossy()])
+                    .output();
+            }
+        }
+
+        // Edge case 3: Simultaneous/in-progress undo slot cannot be claimed twice.
+        let rec = recovery::RecoveryStore::open_in_memory().unwrap();
+        let entry = rec
+            .prepare_entry("move", &src.to_string_lossy(), &dst.to_string_lossy(), "journal_move", "", "test")
+            .unwrap();
+        rec.update_status(entry.id, "UNDO_REQUESTED", "simulated in-flight undo").unwrap();
+        assert!(matches!(rec.undo_entry(entry.id), Err(recovery::UndoError::Conflict(_))));
+        assert!(src.exists(), "source must not be touched by blocked duplicate undo");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

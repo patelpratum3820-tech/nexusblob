@@ -18,6 +18,7 @@ import { api } from '../../services/api';
 import { NavigationTab, ResourceMetrics, ResourceLimits } from '../../types';
 import { NexusThemeMode, useThemeMode } from '../../hooks/useThemeMode';
 import { AiBenchmarksAndRoutingCard } from './AiBenchmarksAndRoutingCard';
+import { ModelRolesCard } from './ModelRolesCard';
 import { HardwareSetupCard } from './HardwareSetupCard';
 import { VoiceSettingsCard } from './VoiceSettingsCard';
 import { MiniBlobSettingsCard } from './MiniBlobSettingsCard';
@@ -311,6 +312,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {activeSection === 'ai' && (
             <>
+              <ModelRolesCard />
               {/* Hardware Telemetry Card */}
               <div className="vision-pill rounded-3xl p-5 space-y-4">
                 <div className="flex items-center justify-between">

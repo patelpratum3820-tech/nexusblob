@@ -213,7 +213,7 @@ export function usePushToTalk({ onTranscript, onError, silenceTimeoutMs = 0 }: U
     setIsTranscribing(true);
     try {
       const wavBlob = encodeMonoWav16k(captured, rate);
-      const res = await api.voice.transcribe(wavBlob, 'push_to_talk.wav');
+      const res = await api.voice.transcribe(wavBlob, 'push_to_talk.wav', 'en');
       const text = (res.text || '').trim();
       if (text) {
         onTranscript(text);

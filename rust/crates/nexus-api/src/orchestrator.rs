@@ -219,7 +219,10 @@ fn lookup_site_url(name: &str) -> Option<(&'static str, &'static str)> {
         }
         "google" => Some(("Google", "https://www.google.com")),
         "github" => Some(("GitHub", "https://github.com")),
-        "gmail" => Some(("Gmail", "https://mail.google.com")),
+        "gmail" | "email" | "mail" | "google mail" => Some(("Gmail", "https://mail.google.com")),
+        "calendar" | "calender" | "google calendar" | "google calender" => {
+            Some(("Google Calendar", "https://calendar.google.com"))
+        }
         "instagram" | "insta" => Some(("Instagram", "https://www.instagram.com")),
         "reddit" => Some(("Reddit", "https://www.reddit.com")),
         "wikipedia" | "wiki" => Some(("Wikipedia", "https://en.wikipedia.org")),
@@ -255,7 +258,7 @@ fn open_https_url_windows(url: &str) -> Result<(), String> {
 
 fn launch_allowlisted_app(name: &str) -> Option<(&'static str, &'static str)> {
     match name.trim().to_ascii_lowercase().as_str() {
-        "notepad" | "notpad" | "note pad" | "not pad" | "no pad" | "note bad" | "notebook" => {
+        "notepad" | "notpad" | "nodepad" | "node pad" | "note pad" | "not pad" | "no pad" | "note bad" | "notebook" => {
             Some(("Notepad", "notepad.exe"))
         }
         "calculator" | "calc" => Some(("Calculator", "calc.exe")),
@@ -479,6 +482,7 @@ pub fn plan_open_and_type_task(raw: &str) -> Option<OpenAndTypeTask> {
     let low = trimmed.to_ascii_lowercase();
     let is_notepad = low.contains("notepad")
         || low.contains("notpad")
+        || low.contains("nodepad")
         || low.contains("notebook")
         || low.contains("note pad")
         || low.contains("not pad");
@@ -811,6 +815,124 @@ fn fast_route_response(
 }
 
 /// Execute the pure-Rust orchestrator decision tree.
+/// Guard: distinguish informational questions ("How do I close Spotify?")
+/// from real desktop commands ("Close Spotify"). Ambiguous questions go to AI chat.
+fn is_question_about_action(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    for prefix in [
+        "how do i ",
+        "how to ",
+        "how can i ",
+        "how does ",
+        "how do you ",
+        "why did ",
+        "why doesn't ",
+        "why cant ",
+        "why can't ",
+        "why is ",
+        "what is ",
+        "what does ",
+        "what happens if ",
+        "explain how ",
+        "explain ",
+        "tell me how ",
+        "tell me about ",
+        "describe ",
+    ] {
+        if low.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Universal fallback for `"open <installed app>"` when no hardcoded exe or URL matches.
+/// Uses Windows Start Search (`Win` -> type app name -> `Enter`).
+/// Strictly blocks shells, scripting hosts, and admin/system tools.
+pub fn plan_windows_search_launch(raw: &str) -> Option<String> {
+    let mut low = raw.trim().to_ascii_lowercase();
+    for polite in [
+        "please ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "hey nexus ",
+        "hey ",
+        "yo ",
+        "ok ",
+        "okay ",
+        "nexus ",
+    ] {
+        if let Some(rest) = low.strip_prefix(polite) {
+            low = rest.trim().to_string();
+        }
+    }
+    let target = ["open ", "launch ", "start "]
+        .iter()
+        .find_map(|p| low.strip_prefix(p))?;
+    let mut clean = target
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
+        .trim()
+        .to_string();
+    for suffix in [" for me", " please", " app", " application", " program"] {
+        if clean.ends_with(suffix) && clean.len() > suffix.len() {
+            clean = clean[..clean.len() - suffix.len()].trim().to_string();
+        }
+    }
+    // Reject empty, too-long, URLs, or multi-clause commands.
+    if clean.is_empty()
+        || clean.len() > 40
+        || clean.contains("http")
+        || clean.contains(" and ")
+        || clean.contains(" then ")
+        || clean.contains("new tab")
+        || clean.contains(" tab")
+        || clean.contains(" teb")
+    {
+        return None;
+    }
+    // Safety blocklist: never auto-launch shells, admin tools, or scripting hosts.
+    let blocked = [
+        "cmd",
+        "command prompt",
+        "powershell",
+        "pwsh",
+        "terminal",
+        "wt",
+        "regedit",
+        "registry",
+        "diskpart",
+        "format",
+        "shutdown",
+        "restart",
+        "reboot",
+        "wscript",
+        "cscript",
+        "mshta",
+        "rundll32",
+        "bash",
+        "wsl",
+        "gpedit",
+        "services",
+        "msconfig",
+        "control panel",
+        "task manager",
+        "taskmgr",
+    ];
+    if blocked.iter().any(|b| clean == *b || clean.starts_with(&format!("{b} "))) {
+        return None;
+    }
+    // Only safe app name characters.
+    if !clean
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '.' | '+'))
+    {
+        return None;
+    }
+    Some(clean)
+}
+
 pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> OrchestratorResponse {
     let raw = req.message.trim();
     if raw.is_empty() {
@@ -844,6 +966,22 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
                 verified: true,
                 detail: "Rejected non-user-typed input source.".to_string(),
             }],
+            raw: None,
+        };
+    }
+
+    // 0. Questions about how to do something ("How do I close Spotify?")
+    // must go to AI chat instead of executing OS actions blindly.
+    if is_question_about_action(raw) {
+        return OrchestratorResponse {
+            handled: false,
+            layer: "chat",
+            ok: true,
+            mode: None,
+            reply: String::new(),
+            needs_confirmation: false,
+            computer_command: None,
+            steps: vec![],
             raw: None,
         };
     }
@@ -934,20 +1072,23 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
         return fast_route_response(true, url, reply, "open_url");
     }
 
-    // 2a-0. Browser tab controls: "open new tab" / "close tab" / "close this tab on chrome"
+    // 2a-0. In-app tab controls: Notepad ("open new tab in notepad" / "close tab in notepad")
+    // and Browser ("open new tab" / "close tab" / "close this tab on chrome").
     let low_tab = raw.trim().to_ascii_lowercase();
-    if low_tab.contains("close tab")
-        || low_tab.contains("close this tab")
-        || low_tab.contains("close the tab")
-        || low_tab.contains("close current tab")
-        || (low_tab.contains("close") && low_tab.contains("tab") && (low_tab.contains("chrome") || low_tab.contains("crome") || low_tab.contains("edge") || low_tab.contains("browser")))
-    {
+    let mentions_notepad_tab = low_tab.contains("notepad")
+        || low_tab.contains("notpad")
+        || low_tab.contains("note pad")
+        || low_tab.contains("not pad")
+        || low_tab.contains("notebook");
+
+    if mentions_notepad_tab && (low_tab.contains("new tab") || low_tab.contains("open tab") || low_tab.contains("add tab")) {
         if execute_os {
             #[cfg(windows)]
             {
-                let browsers = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe"];
                 if let Some(w) = nexus_computer::list_open_windows().into_iter().find(|win| {
-                    !win.is_blocked && browsers.iter().any(|b| win.exe_name.eq_ignore_ascii_case(b))
+                    !win.is_blocked
+                        && (win.exe_name.eq_ignore_ascii_case("notepad.exe")
+                            || win.title.to_ascii_lowercase().contains("notepad"))
                 }) {
                     let _ = nexus_computer::perform_window_action(
                         w.hwnd,
@@ -961,7 +1102,59 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
             layer: "desktop_input",
             ok: true,
             mode: None,
-            reply: "Closed the current browser tab.".to_string(),
+            reply: "Opened a new tab in Notepad.".to_string(),
+            needs_confirmation: false,
+            computer_command: Some(InputCommand::Hotkey {
+                keys: vec!["Ctrl".into(), "N".into()],
+            }),
+            steps: vec![OrchestratorStep {
+                layer: "desktop_input",
+                action: "hotkey".to_string(),
+                target: "Ctrl+N".to_string(),
+                verified: false,
+                detail: "Open a new tab in Windows 11 Notepad.".to_string(),
+            }],
+            raw: None,
+        };
+    }
+
+    let wants_close_tab = low_tab.contains("close")
+        && (low_tab.contains("tab") || low_tab.contains("teb"));
+    if wants_close_tab {
+        let target_label = if mentions_notepad_tab { "Notepad" } else { "browser" };
+        if execute_os {
+            #[cfg(windows)]
+            {
+                if mentions_notepad_tab {
+                    if let Some(w) = nexus_computer::list_open_windows().into_iter().find(|win| {
+                        !win.is_blocked
+                            && (win.exe_name.eq_ignore_ascii_case("notepad.exe")
+                                || win.title.to_ascii_lowercase().contains("notepad"))
+                    }) {
+                        let _ = nexus_computer::perform_window_action(
+                            w.hwnd,
+                            &nexus_computer::WindowAction::Activate,
+                        );
+                    }
+                } else {
+                    let browsers = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe"];
+                    if let Some(w) = nexus_computer::list_open_windows().into_iter().find(|win| {
+                        !win.is_blocked && browsers.iter().any(|b| win.exe_name.eq_ignore_ascii_case(b))
+                    }) {
+                        let _ = nexus_computer::perform_window_action(
+                            w.hwnd,
+                            &nexus_computer::WindowAction::Activate,
+                        );
+                    }
+                }
+            }
+        }
+        return OrchestratorResponse {
+            handled: true,
+            layer: "desktop_input",
+            ok: true,
+            mode: None,
+            reply: format!("Closed the current {target_label} tab."),
             needs_confirmation: false,
             computer_command: Some(InputCommand::Hotkey {
                 keys: vec!["Ctrl".into(), "W".into()],
@@ -971,7 +1164,7 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
                 action: "hotkey".to_string(),
                 target: "Ctrl+W".to_string(),
                 verified: false,
-                detail: "Close active browser tab.".to_string(),
+                detail: format!("Close active {target_label} tab."),
             }],
             raw: None,
         };
@@ -991,7 +1184,7 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
         );
     }
 
-    // 2a-1. Allowlisted "close <app>" (safe WM_CLOSE via taskkill /IM without /F).
+    // 2a-1. Allowlisted "close <app>" using native Win32 WM_CLOSE (works reliably on Windows 11 UWP/modern apps too).
     for prefix in ["close ", "quit ", "exit "] {
         let mut norm = raw.trim().to_ascii_lowercase();
         for polite in ["please ", "can you ", "could you ", "hey ", "yo "] {
@@ -1004,28 +1197,70 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
                 .trim()
                 .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
                 .trim();
-            let close_target = match clean {
-                "notepad" | "notpad" | "note pad" | "not pad" | "notebook" => Some(("Notepad", "notepad.exe")),
-                "chrome" | "crome" | "google chrome" => Some(("Chrome", "chrome.exe")),
-                "edge" | "microsoft edge" => Some(("Edge", "msedge.exe")),
-                "calculator" | "calc" => Some(("Calculator", "CalculatorApp.exe")),
-                "paint" => Some(("Paint", "mspaint.exe")),
-                "spotify" | "spotfy" | "spotyfy" => Some(("Spotify", "Spotify.exe")),
-                "vs code" | "vscode" | "code" => Some(("VS Code", "Code.exe")),
-                _ => None,
-            };
-            if let Some((display, exe)) = close_target {
+            let close_spec: Option<(&'static str, &'static [&'static str], &'static [&'static str])> =
+                match clean {
+                    "notepad" | "notpad" | "nodepad" | "node pad" | "note pad" | "not pad" | "no pad" | "note bad" | "notebook" => {
+                        Some(("Notepad", &["notepad.exe"], &["notepad"]))
+                    }
+                    "chrome" | "crome" | "google chrome" => {
+                        Some(("Chrome", &["chrome.exe"], &["google chrome"]))
+                    }
+                    "edge" | "microsoft edge" => {
+                        Some(("Edge", &["msedge.exe"], &["microsoft edge"]))
+                    }
+                    "calculator" | "calc" => {
+                        Some(("Calculator", &["calculatorapp.exe", "calc.exe"], &["calculator"]))
+                    }
+                    "paint" => Some(("Paint", &["mspaint.exe"], &["paint"])),
+                    "spotify" | "spotfy" | "spotyfy" => {
+                        Some(("Spotify", &["spotify.exe"], &["spotify"]))
+                    }
+                    "vs code" | "vscode" | "code" => {
+                        Some(("VS Code", &["code.exe"], &["visual studio code"]))
+                    }
+                    "explorer" | "file explorer" | "files" => {
+                        Some(("File Explorer", &["explorer.exe"], &["file explorer"]))
+                    }
+                    _ => None,
+                };
+            if let Some((display, exes, title_hints)) = close_spec {
                 if execute_os {
                     #[cfg(windows)]
                     {
-                        let _ = std::process::Command::new("taskkill")
-                            .args(["/IM", exe])
-                            .spawn();
+                        let mut closed_any = false;
+                        let windows = nexus_computer::list_open_windows();
+                        for w in windows {
+                            if w.is_blocked {
+                                continue;
+                            }
+                            let exe_l = w.exe_name.to_ascii_lowercase();
+                            let title_l = w.title.to_ascii_lowercase();
+                            let exe_match = exes.iter().any(|e| exe_l == *e);
+                            let title_match = title_hints.iter().any(|h| title_l.contains(h));
+                            if exe_match || title_match {
+                                if nexus_computer::perform_window_action(
+                                    w.hwnd,
+                                    &nexus_computer::WindowAction::Close,
+                                )
+                                .is_ok()
+                                {
+                                    closed_any = true;
+                                }
+                            }
+                        }
+                        if !closed_any {
+                            return fast_route_response(
+                                false,
+                                display.to_string(),
+                                format!("I didn't find an open {display} window to close."),
+                                "close_app",
+                            );
+                        }
                     }
                 }
                 return fast_route_response(
                     true,
-                    exe.to_string(),
+                    display.to_string(),
                     format!("Closed {display}."),
                     "close_app",
                 );
@@ -1058,7 +1293,21 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
                 .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?' | '!'))
                 .trim()
                 .to_string();
-            for suffix in [" for me", " please", " website", " web", " app"] {
+            for suffix in [
+                " in chrome",
+                " in crome",
+                " in creom",
+                " on chrome",
+                " on crome",
+                " in edge",
+                " in browser",
+                " on browser",
+                " for me",
+                " please",
+                " website",
+                " web",
+                " app",
+            ] {
                 if clean.ends_with(suffix) && clean.len() > suffix.len() {
                     clean = clean[..clean.len() - suffix.len()].trim().to_string();
                 }
@@ -1305,6 +1554,79 @@ mod tests {
         );
         assert!(ca.handled && ca.ok);
         assert_eq!(ca.reply, "Closed Notepad.");
+
+        let nt = run_rust_orchestrator(
+            &OrchestratorRequest {
+                message: "open new tab in notepad".into(),
+                input_source: "user_typed".into(),
+            },
+            false,
+        );
+        assert!(nt.handled && nt.ok);
+        assert_eq!(nt.reply, "Opened a new tab in Notepad.");
+
+        let cal = run_rust_orchestrator(
+            &OrchestratorRequest {
+                message: "open calendar".into(),
+                input_source: "user_typed".into(),
+            },
+            false,
+        );
+        assert!(cal.handled && cal.ok);
+        assert_eq!(cal.reply, "Opened Google Calendar.");
+
+        let gm = run_rust_orchestrator(
+            &OrchestratorRequest {
+                message: "open gmail".into(),
+                input_source: "user_typed".into(),
+            },
+            false,
+        );
+        assert!(gm.handled && gm.ok);
+        assert_eq!(gm.reply, "Opened Gmail.");
+
+        for (cmd, expected) in [
+            ("open calendar in chrome", "Opened Google Calendar."),
+            ("open gmail in creom", "Opened Gmail."),
+            ("close teb", "Closed the current browser tab."),
+            ("close tebs in chrome", "Closed the current browser tab."),
+        ] {
+            let r = run_rust_orchestrator(
+                &OrchestratorRequest {
+                    message: cmd.into(),
+                    input_source: "user_typed".into(),
+                },
+                false,
+            );
+            assert!(r.handled && r.ok, "failed for {cmd}");
+            assert_eq!(r.reply, expected, "unexpected reply for {cmd}");
+        }
+
+        // Universal Windows Search launcher (any installed app, blocking shells/admin tools)
+        assert_eq!(plan_windows_search_launch("open Discord"), Some("discord".into()));
+        assert_eq!(plan_windows_search_launch("please open Telegram app!"), Some("telegram".into()));
+        assert_eq!(plan_windows_search_launch("open Steam"), Some("steam".into()));
+        assert_eq!(plan_windows_search_launch("open powershell"), None);
+        assert_eq!(plan_windows_search_launch("open cmd"), None);
+        assert_eq!(plan_windows_search_launch("open regedit"), None);
+
+        // Question guard: informational questions must NOT execute OS actions.
+        for q in [
+            "How do I close Spotify?",
+            "how to open a new tab in chrome",
+            "explain how to open notepad",
+            "what happens if I close tab",
+        ] {
+            let qr = run_rust_orchestrator(
+                &OrchestratorRequest {
+                    message: q.into(),
+                    input_source: "user_typed".into(),
+                },
+                false,
+            );
+            assert!(!qr.handled, "question should route to chat: {q}");
+            assert_eq!(qr.layer, "chat", "question should route to chat: {q}");
+        }
 
         let amz = run_rust_orchestrator(
             &OrchestratorRequest {

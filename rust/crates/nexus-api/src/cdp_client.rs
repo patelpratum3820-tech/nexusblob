@@ -280,6 +280,41 @@ pub async fn close_tab(port: u16, target_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Bring a specific browser tab to the foreground via CDP `/json/activate/{id}`.
+pub async fn activate_tab(port: u16, target_id: &str) -> Result<(), String> {
+    if target_id.is_empty()
+        || !target_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid CDP target id".into());
+    }
+    let path = format!("/json/activate/{target_id}");
+    let (status, _) = cdp_request(port, Method::GET, &path).await?;
+    if status != 200 {
+        return Err(format!("CDP /json/activate returned HTTP {status}"));
+    }
+    Ok(())
+}
+
+/// Match a browser tab by 1-based index (e.g. `"2"`) or title/URL substring.
+pub fn find_tab_by_query(tabs: &[CdpTabInfo], query: &str) -> Option<CdpTabInfo> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    if let Ok(idx_1) = q.parse::<usize>() {
+        if idx_1 >= 1 && idx_1 <= tabs.len() {
+            return Some(tabs[idx_1 - 1].clone());
+        }
+    }
+    tabs.iter()
+        .find(|t| {
+            t.title.to_ascii_lowercase().contains(&q) || t.url.to_ascii_lowercase().contains(&q)
+        })
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +332,27 @@ mod tests {
     fn cdp_port_guard_rejects_privileged_ports() {
         assert!(validate_cdp_port(80).is_err());
         assert!(validate_cdp_port(9222).is_ok());
+    }
+
+    #[test]
+    fn find_tab_matches_index_or_title_substring() {
+        let tabs = vec![
+            CdpTabInfo {
+                id: "t1".into(),
+                title: "Google Calendar".into(),
+                url: "https://calendar.google.com".into(),
+                target_type: "page".into(),
+            },
+            CdpTabInfo {
+                id: "t2".into(),
+                title: "YouTube".into(),
+                url: "https://www.youtube.com".into(),
+                target_type: "page".into(),
+            },
+        ];
+        assert_eq!(find_tab_by_query(&tabs, "2").unwrap().id, "t2");
+        assert_eq!(find_tab_by_query(&tabs, "calendar").unwrap().id, "t1");
+        assert!(find_tab_by_query(&tabs, "nonexistent").is_none());
     }
 
     #[tokio::test]

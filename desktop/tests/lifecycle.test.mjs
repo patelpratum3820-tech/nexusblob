@@ -113,7 +113,7 @@ test('Mini Mode closes mainWindow cleanly, guards mid-generation, uses standalon
 });
 
 test('Phase 1 MINI BLOB clamps multi-monitor bounds, persists state, and preserves OFF shortcut & conflict safety', () => {
-  assert.equal(DEFAULT_COMPANION_WIDTH, 336);
+  assert.equal(DEFAULT_COMPANION_WIDTH, 372);
   assert.equal(DEFAULT_COMPANION_HEIGHT, 60);
   const mainSrc = fs.readFileSync(path.join(desktopRoot, 'src', 'main.ts'), 'utf8');
   assert.equal(mainSrc.includes('Math.max(272'), false, 'companion:resize must not hardcode 272px min width');

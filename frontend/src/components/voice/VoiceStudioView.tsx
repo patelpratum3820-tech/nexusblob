@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { readVoiceSilenceSec, usePushToTalk } from '../../hooks/usePushToTalk';
+import { getModelForRole } from '../../utils/modelRoles';
 import { VoiceStatus } from '../../types';
 import { LiquidAcousticRibbon } from './LiquidAcousticRibbon';
 
@@ -185,7 +186,8 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       }
 
       const nextHistory = [...voiceTurns.slice(-8), { role: 'user' as const, content: question }];
-      const res = await api.ai.chat(nextHistory);
+      const voiceModel = getModelForRole('voice');
+      const res = await api.ai.chat(nextHistory, voiceModel);
       const replyText = String(res?.reply || res?.message || res?.content || '').trim();
       if (!replyText) {
         setStatusError('AI returned an empty reply. Check your selected model in Settings.');

@@ -3,6 +3,9 @@ import { CheckCircle2, Clock, Eye, FolderOpen, Globe, Monitor, Play, Plus, Refre
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
 import { ComputerControlCard } from './ComputerControlCard';
+import { ExperienceLearningPanel } from './ExperienceLearningPanel';
+import { RecoveryCenterCard } from './RecoveryCenterCard';
+import { WorkflowsCard } from './WorkflowsCard';
 import {
   ActivityTimelineItem,
   CustomAllowlistApp,
@@ -222,6 +225,13 @@ export const ActionLogView: React.FC = () => {
 
         {/* Live Win32 Mouse & Keyboard Control (Rust SendInput) */}
         <ComputerControlCard />
+
+        {/* Persistent Experience-Based Learning & Explainable Task Timeline */}
+        <ExperienceLearningPanel />
+
+        {/* Recovery Center & Saved Adaptive Workflows */}
+        <RecoveryCenterCard />
+        <WorkflowsCard />
 
         {/* Batch 8: Timeline-Mined One-Click Routines */}
         <div className="vision-pill rounded-3xl p-5 space-y-3 nx-reveal" style={{ '--nx-delay': '40ms' } as React.CSSProperties}>

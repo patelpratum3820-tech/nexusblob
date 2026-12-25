@@ -1,0 +1,18 @@
+# NexusBlob Hybrid Local AI Inference Configuration
+# Primary: Ollama (127.0.0.1:11434) — Fallback: built-in llama.cpp (127.0.0.1:11435)
+# Strictly loopback-only; external Ollama models are never unloaded by NexusBlob.
+
+[ai]
+primary_runtime = "ollama"
+fallback_runtime = "llama_cpp"
+
+[ollama]
+base_url = "http://127.0.0.1:11434"
+model = "gemma3:1b"
+
+[llama_cpp]
+enabled = true
+model_dir = "E:\\blob ai\\backend\\models"
+model_file = "gemma3-1b.gguf"
+port = 11435
+threads = 4

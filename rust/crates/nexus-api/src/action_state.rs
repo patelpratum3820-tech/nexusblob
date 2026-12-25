@@ -11,10 +11,22 @@
 use nexus_db::rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+static ACTION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
 pub type SharedActionStateStore = Arc<ActionStateStore>;
+
+/// Result of inspecting real external state for an `UNKNOWN` action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", content = "detail", rename_all = "snake_case")]
+pub enum ReconciliationOutcome {
+    ConfirmedSucceeded(String),
+    ConfirmedFailed(String),
+    StillUnknown(String),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -193,7 +205,8 @@ impl ActionStateStore {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let id = format!("act_{:x}", nanos & 0xFFFF_FFFF_FFFF);
+        let seq = ACTION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("act_{:x}_{seq}", nanos & 0xFFFF_FFFF_FFFF);
         let initial = if req.requires_approval {
             ActionExecStatus::ApprovalRequired
         } else {
@@ -276,6 +289,218 @@ impl ActionStateStore {
         .map_err(|e| ActionStateError::Db(e.to_string()))?;
         fetch_by_id(&conn, id)?.ok_or_else(|| ActionStateError::Db("Readback failed".into()))
     }
+
+    pub fn get(&self, id: &str) -> Result<Option<ActionExecutionRecord>, ActionStateError> {
+        let conn = self.conn.lock().expect("action_state mutex poisoned");
+        fetch_by_id(&conn, id)
+    }
+
+    pub fn get_by_idempotency_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<ActionExecutionRecord>, ActionStateError> {
+        let clean = key.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().expect("action_state mutex poisoned");
+        fetch_by_idempotency(&conn, clean)
+    }
+
+    /// Resolve an `UNKNOWN` action ONLY after inspecting real external state.
+    /// Never blindly converts `UNKNOWN` to `RUNNING` or retries it.
+    pub fn resolve_unknown(
+        &self,
+        id: &str,
+        outcome: &ReconciliationOutcome,
+    ) -> Result<ActionExecutionRecord, ActionStateError> {
+        let conn = self.conn.lock().expect("action_state mutex poisoned");
+        let current = fetch_by_id(&conn, id)?
+            .ok_or_else(|| ActionStateError::NotFound(format!("Action '{id}' not found")))?;
+        if current.status != ActionExecStatus::Unknown {
+            return Err(ActionStateError::Conflict(format!(
+                "Cannot reconcile action '{id}' in state {}. Only UNKNOWN actions may be reconciled.",
+                current.status.as_str()
+            )));
+        }
+        let (next_status, detail) = match outcome {
+            ReconciliationOutcome::ConfirmedSucceeded(d) => (ActionExecStatus::Succeeded, d.as_str()),
+            ReconciliationOutcome::ConfirmedFailed(d) => (ActionExecStatus::Failed, d.as_str()),
+            ReconciliationOutcome::StillUnknown(d) => (ActionExecStatus::Unknown, d.as_str()),
+        };
+        conn.execute(
+            "UPDATE nexus_action_executions
+             SET status = ?1, result_summary = ?2, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?3",
+            params![next_status.as_str(), detail, id],
+        )
+        .map_err(|e| ActionStateError::Db(e.to_string()))?;
+        fetch_by_id(&conn, id)?.ok_or_else(|| ActionStateError::Db("Readback failed".into()))
+    }
+
+    /// Remove a pre-committed `RUNNING` placeholder when the router confirmed
+    /// NO external side effect was started (e.g. routed to chat or needs approval).
+    pub fn discard_unstarted(&self, id: &str) -> Result<(), ActionStateError> {
+        let conn = self.conn.lock().expect("action_state mutex poisoned");
+        conn.execute(
+            "DELETE FROM nexus_action_executions WHERE id = ?1 AND status = 'RUNNING'",
+            params![id],
+        )
+        .map_err(|e| ActionStateError::Db(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Update metadata (`action_kind`, `target`) after the router identifies the concrete step.
+    pub fn update_target_metadata(
+        &self,
+        id: &str,
+        action_kind: &str,
+        target: &str,
+    ) -> Result<(), ActionStateError> {
+        let conn = self.conn.lock().expect("action_state mutex poisoned");
+        conn.execute(
+            "UPDATE nexus_action_executions
+             SET action_kind = ?1, target = ?2, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?3",
+            params![action_kind, target, id],
+        )
+        .map_err(|e| ActionStateError::Db(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Crash/restart reconciliation: any action left in `RUNNING` from a previous
+    /// process is moved to `UNKNOWN` so it is NEVER blindly repeated on restart.
+    pub fn reconcile_interrupted_running(&self) -> Result<usize, ActionStateError> {
+        let conn = self.conn.lock().expect("action_state mutex poisoned");
+        let updated = conn
+            .execute(
+                "UPDATE nexus_action_executions
+                 SET status = 'UNKNOWN',
+                     result_summary = COALESCE(result_summary, 'Interrupted by restart — inspect state before retrying.'),
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE status = 'RUNNING'",
+                [],
+            )
+            .map_err(|e| ActionStateError::Db(e.to_string()))?;
+        Ok(updated)
+    }
+}
+
+/// Operation-specific reconciliation for `file_move`:
+/// inspects both source and destination paths instead of guessing.
+pub fn reconcile_file_move(src: &Path, dst: &Path) -> ReconciliationOutcome {
+    let src_exists = src.exists();
+    let dst_exists = dst.exists();
+    match (src_exists, dst_exists) {
+        (false, true) => ReconciliationOutcome::ConfirmedSucceeded(format!(
+            "File move confirmed: source '{}' is gone and destination '{}' exists.",
+            src.display(),
+            dst.display()
+        )),
+        (true, false) => ReconciliationOutcome::ConfirmedFailed(format!(
+            "File move did not complete: source '{}' still exists and destination '{}' is absent.",
+            src.display(),
+            dst.display()
+        )),
+        (true, true) => ReconciliationOutcome::StillUnknown(format!(
+            "Ambiguous file move: both source '{}' and destination '{}' exist. Manual check required.",
+            src.display(),
+            dst.display()
+        )),
+        (false, false) => ReconciliationOutcome::StillUnknown(format!(
+            "Inconclusive file move: neither source '{}' nor destination '{}' exists.",
+            src.display(),
+            dst.display()
+        )),
+    }
+}
+
+/// Operation-specific reconciliation for `open_app` / `open_app_learned`:
+/// inspects live window titles and/or running process names.
+pub fn reconcile_app_launch(
+    target: &str,
+    window_titles: Option<&[String]>,
+    process_names: Option<&[String]>,
+) -> ReconciliationOutcome {
+    let needle = target.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return ReconciliationOutcome::StillUnknown("Empty target app name.".into());
+    }
+    if window_titles.is_none() && process_names.is_none() {
+        return ReconciliationOutcome::StillUnknown(format!(
+            "Could not inspect windows or processes for '{target}'."
+        ));
+    }
+    if let Some(titles) = window_titles {
+        if let Some(hit) = titles.iter().find(|t| t.to_ascii_lowercase().contains(&needle)) {
+            return ReconciliationOutcome::ConfirmedSucceeded(format!(
+                "Application launch confirmed: window '{hit}' is open."
+            ));
+        }
+    }
+    if let Some(procs) = process_names {
+        if let Some(hit) = procs.iter().find(|p| p.to_ascii_lowercase().contains(&needle)) {
+            return ReconciliationOutcome::ConfirmedSucceeded(format!(
+                "Application launch confirmed: process '{hit}' is running."
+            ));
+        }
+    }
+    ReconciliationOutcome::ConfirmedFailed(format!(
+        "Application '{target}' was not found in open windows or running processes."
+    ))
+}
+
+fn normalize_url_for_compare(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// Operation-specific reconciliation for browser navigation:
+/// inspects open tab URLs rather than assuming navigation succeeded.
+pub fn reconcile_browser_navigation(
+    expected_url: &str,
+    open_tab_urls: Option<&[String]>,
+) -> ReconciliationOutcome {
+    let needle = normalize_url_for_compare(expected_url);
+    if needle.is_empty() {
+        return ReconciliationOutcome::StillUnknown("Empty expected URL.".into());
+    }
+    let Some(urls) = open_tab_urls else {
+        return ReconciliationOutcome::StillUnknown(format!(
+            "Browser tab state unavailable to verify '{expected_url}'."
+        ));
+    };
+    if let Some(hit) = urls.iter().find(|u| {
+        let norm = normalize_url_for_compare(u);
+        norm == needle || norm.starts_with(&needle)
+    }) {
+        return ReconciliationOutcome::ConfirmedSucceeded(format!(
+            "Browser navigation confirmed: tab URL '{hit}' matches '{expected_url}'."
+        ));
+    }
+    ReconciliationOutcome::ConfirmedFailed(format!(
+        "Expected URL '{expected_url}' was not found among {} open tab(s).",
+        urls.len()
+    ))
+}
+
+/// Parse a `file_move` target formatted as `"<src> -> <dst>"` (or JSON `{"source":"...","destination":"..."}`).
+pub fn parse_move_target(target: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let trimmed = target.trim();
+    if trimmed.starts_with('{') {
+        let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+        let src = v.get("source")?.as_str()?;
+        let dst = v.get("destination")?.as_str()?;
+        return Some((src.into(), dst.into()));
+    }
+    let (src, dst) = trimmed.split_once("->")?;
+    let s = src.trim();
+    let d = dst.trim();
+    if s.is_empty() || d.is_empty() {
+        return None;
+    }
+    Some((s.into(), d.into()))
 }
 
 fn fetch_by_id(conn: &Connection, id: &str) -> Result<Option<ActionExecutionRecord>, ActionStateError> {
@@ -451,5 +676,208 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(store.retry(&u.id), Err(ActionStateError::Conflict(_))));
+    }
+
+    #[test]
+    fn startup_reconciliation_marks_interrupted_running_as_unknown() {
+        let store = ActionStateStore::open_in_memory().unwrap();
+        let rec = store
+            .create(&CreateActionExecRequest {
+                idempotency_key: Some("crash-step-4".into()),
+                action_kind: "open_app".into(),
+                target: "Chrome".into(),
+                requires_approval: false,
+            })
+            .unwrap();
+        store
+            .transition(
+                &rec.id,
+                &TransitionActionExecRequest {
+                    status: ActionExecStatus::Running,
+                    result_summary: None,
+                },
+            )
+            .unwrap();
+
+        let reconciled = store.reconcile_interrupted_running().unwrap();
+        assert_eq!(reconciled, 1);
+
+        let rows = store.list(10).unwrap();
+        assert_eq!(rows[0].status, ActionExecStatus::Unknown);
+        assert!(matches!(store.retry(&rec.id), Err(ActionStateError::Conflict(_))));
+    }
+
+    #[test]
+    fn crash_after_action_succeeds_before_db_update_reconciles_from_unknown() {
+        let dir = std::env::temp_dir().join(format!(
+            "nexus_crash_rec_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("actions.db");
+        let src = dir.join("draft.txt");
+        let dst = dir.join("final.txt");
+        std::fs::write(&src, "hello").unwrap();
+
+        // 1. Process A commits RUNNING before side effect, performs move, then "crashes" before DB update.
+        let action_id = {
+            let store = ActionStateStore::open_file(&db_path).unwrap();
+            let rec = store
+                .create(&CreateActionExecRequest {
+                    idempotency_key: Some("move-draft-1".into()),
+                    action_kind: "file_move".into(),
+                    target: format!("{} -> {}", src.display(), dst.display()),
+                    requires_approval: false,
+                })
+                .unwrap();
+            store
+                .transition(
+                    &rec.id,
+                    &TransitionActionExecRequest {
+                        status: ActionExecStatus::Running,
+                        result_summary: None,
+                    },
+                )
+                .unwrap();
+            // External side effect succeeds BEFORE DB update:
+            std::fs::rename(&src, &dst).unwrap();
+            // Simulated crash: drop store without marking SUCCEEDED.
+            rec.id
+        };
+
+        // 2. Process B restarts: RUNNING -> UNKNOWN, never blindly retried.
+        let store = ActionStateStore::open_file(&db_path).unwrap();
+        assert_eq!(store.reconcile_interrupted_running().unwrap(), 1);
+        assert_eq!(store.get(&action_id).unwrap().unwrap().status, ActionExecStatus::Unknown);
+        assert!(matches!(store.retry(&action_id), Err(ActionStateError::Conflict(_))));
+
+        // 3. Operation-specific reconciliation inspects source & destination -> ConfirmedSucceeded.
+        let (parsed_src, parsed_dst) = parse_move_target(&store.get(&action_id).unwrap().unwrap().target).unwrap();
+        let outcome = reconcile_file_move(&parsed_src, &parsed_dst);
+        let resolved = store.resolve_unknown(&action_id, &outcome).unwrap();
+        assert_eq!(resolved.status, ActionExecStatus::Succeeded);
+        // Terminal: still cannot retry!
+        assert!(matches!(store.retry(&action_id), Err(ActionStateError::Conflict(_))));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_request_after_success_prevents_second_execution() {
+        let store = ActionStateStore::open_in_memory().unwrap();
+        let mut executions = 0usize;
+
+        let mut run_once = |key: &str| {
+            if let Some(existing) = store.get_by_idempotency_key(key).unwrap() {
+                if existing.status == ActionExecStatus::Succeeded {
+                    return existing;
+                }
+            }
+            let rec = store
+                .create(&CreateActionExecRequest {
+                    idempotency_key: Some(key.into()),
+                    action_kind: "open_url".into(),
+                    target: "https://example.com".into(),
+                    requires_approval: false,
+                })
+                .unwrap();
+            store
+                .transition(
+                    &rec.id,
+                    &TransitionActionExecRequest {
+                        status: ActionExecStatus::Running,
+                        result_summary: None,
+                    },
+                )
+                .unwrap();
+            executions += 1;
+            store
+                .transition(
+                    &rec.id,
+                    &TransitionActionExecRequest {
+                        status: ActionExecStatus::Succeeded,
+                        result_summary: Some("Opened".into()),
+                    },
+                )
+                .unwrap()
+        };
+
+        let first = run_once("dup-req-42");
+        let second = run_once("dup-req-42");
+        assert_eq!(executions, 1);
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.status, ActionExecStatus::Succeeded);
+    }
+
+    #[test]
+    fn crash_during_file_move_inspects_source_and_destination() {
+        let dir = std::env::temp_dir().join(format!(
+            "nexus_fm_rec_{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a.txt");
+        let dst = dir.join("b.txt");
+
+        // Neither exists -> StillUnknown
+        assert!(matches!(reconcile_file_move(&src, &dst), ReconciliationOutcome::StillUnknown(_)));
+
+        // Source only -> ConfirmedFailed
+        std::fs::write(&src, "data").unwrap();
+        assert!(matches!(reconcile_file_move(&src, &dst), ReconciliationOutcome::ConfirmedFailed(_)));
+
+        // Both exist (partial copy / conflict) -> StillUnknown
+        std::fs::write(&dst, "data").unwrap();
+        assert!(matches!(reconcile_file_move(&src, &dst), ReconciliationOutcome::StillUnknown(_)));
+
+        // Destination only (moved) -> ConfirmedSucceeded
+        std::fs::remove_file(&src).unwrap();
+        assert!(matches!(reconcile_file_move(&src, &dst), ReconciliationOutcome::ConfirmedSucceeded(_)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_during_app_launch_inspects_process_and_window() {
+        let windows = vec!["Google Chrome - New Tab".to_string()];
+        let procs = vec!["spotify.exe".to_string()];
+
+        assert!(matches!(
+            reconcile_app_launch("Chrome", Some(&windows), None),
+            ReconciliationOutcome::ConfirmedSucceeded(_)
+        ));
+        assert!(matches!(
+            reconcile_app_launch("Spotify", Some(&windows), Some(&procs)),
+            ReconciliationOutcome::ConfirmedSucceeded(_)
+        ));
+        assert!(matches!(
+            reconcile_app_launch("Calculator", Some(&windows), Some(&procs)),
+            ReconciliationOutcome::ConfirmedFailed(_)
+        ));
+        assert!(matches!(
+            reconcile_app_launch("Chrome", None, None),
+            ReconciliationOutcome::StillUnknown(_)
+        ));
+    }
+
+    #[test]
+    fn crash_during_browser_navigation_inspects_tab_and_url() {
+        let tabs = vec![
+            "https://docs.flutter.dev/".to_string(),
+            "https://github.com/trending".to_string(),
+        ];
+
+        assert!(matches!(
+            reconcile_browser_navigation("https://docs.flutter.dev", Some(&tabs)),
+            ReconciliationOutcome::ConfirmedSucceeded(_)
+        ));
+        assert!(matches!(
+            reconcile_browser_navigation("https://example.org", Some(&tabs)),
+            ReconciliationOutcome::ConfirmedFailed(_)
+        ));
+        assert!(matches!(
+            reconcile_browser_navigation("https://docs.flutter.dev", None),
+            ReconciliationOutcome::StillUnknown(_)
+        ));
     }
 }

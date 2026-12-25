@@ -1371,6 +1371,69 @@ ipcMain.handle('system:scan-gguf-models', async (event) => {
   return { modelsDir, files: results };
 });
 
+const MODEL_ROLES_KEYS = ['chat', 'miniblob', 'voice', 'planning', 'fast'] as const;
+const DEFAULT_MODEL_ROLES: Record<string, string> = {
+  chat: 'qwen2.5:3b',
+  miniblob: 'qwen2.5:3b',
+  voice: 'qwen2.5:3b',
+  planning: 'qwen3:4b',
+  fast: 'gemma3:1b',
+};
+
+function getModelRolesFile(): string {
+  return path.join(app.getPath('userData'), 'model-roles.json');
+}
+
+function readPersistedModelRoles(): Record<string, string> {
+  try {
+    const file = getModelRolesFile();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        const out: Record<string, string> = { ...DEFAULT_MODEL_ROLES };
+        for (const k of MODEL_ROLES_KEYS) {
+          const val = parsed[k];
+          if (typeof val === 'string' && val.trim() && val.trim().length <= 80) {
+            out[k] = val.trim();
+          }
+        }
+        return out;
+      }
+    }
+  } catch {
+    // Fallback cleanly to defaults
+  }
+  return { ...DEFAULT_MODEL_ROLES };
+}
+
+ipcMain.handle('system:get-model-roles', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC get-model-roles request');
+  }
+  return readPersistedModelRoles();
+});
+
+ipcMain.handle('system:set-model-roles', (event, rawRoles: Record<string, unknown>) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC set-model-roles request');
+  }
+  const current = readPersistedModelRoles();
+  if (rawRoles && typeof rawRoles === 'object') {
+    for (const k of MODEL_ROLES_KEYS) {
+      const val = rawRoles[k];
+      if (typeof val === 'string' && val.trim() && val.trim().length <= 80) {
+        current[k] = val.trim();
+      }
+    }
+  }
+  try {
+    fs.writeFileSync(getModelRolesFile(), JSON.stringify(current, null, 2), 'utf8');
+  } catch {
+    // Non-fatal persistence failure
+  }
+  return current;
+});
+
 ipcMain.handle('system:copy-gguf-model', async (event, sourcePath: string) => {
   if (!isTrustedRendererFrame(event)) {
     throw new Error('Unauthorized IPC GGUF copy request');

@@ -1623,6 +1623,91 @@ export const api = {
       return data;
     },
   },
+  experience: {
+    listTasks: async (limit = 20) =>
+      safeFetch<{ stats: any; tasks: any[] }>(`${API_BASE}/experience/tasks?limit=${limit}`),
+    listRules: async () =>
+      safeFetch<{ rules: any[] }>(`${API_BASE}/experience/rules`),
+    submitFeedback: async (taskId: string, message: string) =>
+      safeFetch<any>(`${API_BASE}/experience/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task_id: taskId, message }),
+      }),
+    toggleRule: async (id: number, enabled: boolean) =>
+      safeFetch<any>(`${API_BASE}/experience/rules/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      }),
+    deleteRule: async (id: number) =>
+      safeFetch<any>(`${API_BASE}/experience/rules/${id}`, { method: 'DELETE' }),
+    deleteTask: async (taskId: string) =>
+      safeFetch<any>(`${API_BASE}/experience/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
+  },
+  recovery: {
+    list: async (limit = 20) =>
+      safeFetch<any>(`${API_BASE}/recovery?limit=${limit}`),
+    undo: async (id: number) =>
+      safeFetch<any>(`${API_BASE}/recovery/${id}/undo`, { method: 'POST' }),
+  },
+  workflows: {
+    list: async () => safeFetch<any>(`${API_BASE}/workflows`),
+    save: async (payload: {
+      name: string;
+      app_name: string;
+      intent: string;
+      steps: Array<{
+        action: string;
+        target: string;
+        preferred_method?: string;
+        fallback_method?: string;
+        requires_fresh_approval?: boolean;
+      }>;
+    }) =>
+      safeFetch<any>(`${API_BASE}/workflows`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    replay: async (
+      id: number,
+      params: Record<string, string> = {},
+      idempotencyKey?: string
+    ) =>
+      safeFetch<any>(`${API_BASE}/workflows/${id}/replay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          params,
+          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+        }),
+      }),
+    approveRun: async (runId: number, approvalToken: string) =>
+      safeFetch<any>(`${API_BASE}/workflows/runs/${runId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          approval_token: approvalToken,
+        }),
+      }),
+    runs: async (id: number, limit: number = 10) =>
+      safeFetch<any>(`${API_BASE}/workflows/${id}/runs?limit=${limit}`),
+    recordFromTask: async (taskId: string, name: string, userConfirmed: boolean = true) =>
+      safeFetch<any>(`${API_BASE}/workflows/record-from-task`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task_id: taskId,
+          name,
+          user_confirmed: userConfirmed,
+        }),
+      }),
+    remove: async (id: number) =>
+      safeFetch<any>(`${API_BASE}/workflows/${id}`, {
+        method: 'DELETE',
+      }),
+  },
   rustAi: {
     enhancePrompt: async (
       prompt: string,

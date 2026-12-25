@@ -41,6 +41,8 @@ export interface NexusIPCBridge {
       files: Array<{ fileName: string; sourcePath: string; sizeGb: number; alreadyInModels: boolean }>;
     }>;
     copyGgufModel: (sourcePath: string) => Promise<{ fileName?: string; destPath?: string; error?: string }>;
+    getModelRoles: () => Promise<Record<string, string>>;
+    setModelRoles: (roles: Record<string, string>) => Promise<Record<string, string>>;
   };
   overlay: {
     show: () => void;
@@ -139,6 +141,8 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     importGgufModel: () => ipcRenderer.invoke('dialog:import-gguf'),
     scanGgufModels: () => ipcRenderer.invoke('system:scan-gguf-models'),
     copyGgufModel: (sourcePath: string) => ipcRenderer.invoke('system:copy-gguf-model', sourcePath),
+    getModelRoles: () => ipcRenderer.invoke('system:get-model-roles'),
+    setModelRoles: (roles: Record<string, string>) => ipcRenderer.invoke('system:set-model-roles', roles),
   },
   overlay: {
     show: () => ipcRenderer.send('overlay:show'),

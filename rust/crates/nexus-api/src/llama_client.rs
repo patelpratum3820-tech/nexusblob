@@ -478,6 +478,86 @@ impl OfflineLlamaManager {
             provider: "llama_cpp_offline".to_string(),
         })
     }
+
+    /// Stream tokens from `llama-server.exe` `/v1/chat/completions` (`"stream": true`),
+    /// emitting parsed SSE delta chunks through `on_token`.
+    pub async fn stream_chat<F>(
+        &self,
+        messages: &[OfflineChatMessage],
+        preferred_model: Option<&str>,
+        max_tokens: u32,
+        mut on_token: F,
+    ) -> Result<OfflineChatResponse, String>
+    where
+        F: FnMut(&str),
+    {
+        let (addr, model_name) = self.ensure_started(preferred_model).await?;
+        let payload = json!({
+            "model": model_name,
+            "messages": messages,
+            "temperature": 0.4,
+            "max_tokens": max_tokens.clamp(32, 1024),
+            "stream": true
+        });
+        let body = serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
+        let stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&addr))
+            .await
+            .map_err(|_| format!("Timed out connecting to offline LLM at {addr}"))?
+            .map_err(|e| format!("Offline LLM unreachable at {addr}: {e}"))?;
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|e| format!("Offline LLM handshake failed: {e}"))?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/chat/completions")
+            .header("host", &addr)
+            .header("content-type", "application/json")
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|e| format!("Failed to build streaming request: {e}"))?;
+        let mut res = tokio::time::timeout(Duration::from_secs(90), sender.send_request(req))
+            .await
+            .map_err(|_| "Offline LLM stream timed out".to_string())?
+            .map_err(|e| format!("Offline LLM stream failed: {e}"))?;
+        if res.status().as_u16() != 200 {
+            return Err(format!("Offline LLM stream returned HTTP {}", res.status().as_u16()));
+        }
+
+        let mut full_reply = String::new();
+        let mut buf = String::new();
+        while let Some(frame_res) = res.frame().await {
+            let frame = frame_res.map_err(|e| format!("Stream read error: {e}"))?;
+            if let Some(chunk) = frame.data_ref() {
+                buf.push_str(&String::from_utf8_lossy(chunk));
+                while let Some(nl) = buf.find('\n') {
+                    let line = buf[..nl].trim().to_string();
+                    buf.drain(..=nl);
+                    if let Some(data) = line.strip_prefix("data:") {
+                        let d = data.trim();
+                        if d == "[DONE]" {
+                            continue;
+                        }
+                        if let Ok(val) = serde_json::from_str::<Value>(d) {
+                            if let Some(delta) = val["choices"][0]["delta"]["content"].as_str() {
+                                if !delta.is_empty() {
+                                    full_reply.push_str(delta);
+                                    on_token(delta);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(OfflineChatResponse {
+            reply: full_reply.trim().to_string(),
+            model: model_name,
+            provider: "llama_cpp_offline".to_string(),
+        })
+    }
 }
 
 #[cfg(test)]
