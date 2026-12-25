@@ -4735,6 +4735,26 @@ async fn skill_search_and_select_handler(
     }
     let _esc_guard = EscGuard(esc_flag);
 
+    let skill_intent = "skill:search_and_select";
+    let has_own = state
+        .experiences
+        .has_verified_skill_experience(skill_intent, &profile.id)
+        .unwrap_or(false);
+    let transfer_provenance: Option<universal_skill::SkillTransferProvenance> = if !has_own {
+        state
+            .experiences
+            .find_verified_skill_transfer(skill_intent, &profile.id)
+            .ok()
+            .flatten()
+            .map(|src| universal_skill::SkillTransferProvenance {
+                source_experience_id: src.task_id,
+                transferred_from_app: src.app_name,
+                transferred_skill: skill_intent.to_string(),
+            })
+    } else {
+        None
+    };
+
     let (ok, verified, selected_label, detail, step_traces, snapshot_meta) =
         if profile.channel == universal_skill::ChannelKind::BrowserCdp {
             let Some(ref cdp_cfg) = profile.cdp else {
@@ -4864,10 +4884,19 @@ async fn skill_search_and_select_handler(
             app_name: profile.id.clone(),
             selected_method: format!("{:?}", profile.channel),
             why_app: format!("Matched declarative profile '{}'.", profile.display_name),
-            why_method: "Universal search_and_select skill chain.".into(),
+            why_method: if let Some(ref prov) = transfer_provenance {
+                format!(
+                    "Transferred abstract skill '{}' from verified '{}' experience '{}' using {}'s own profile & live inspection.",
+                    prov.transferred_skill, prov.transferred_from_app, prov.source_experience_id, profile.display_name
+                )
+            } else {
+                "Universal search_and_select skill chain.".into()
+            },
             identified_element: selected_label.clone().unwrap_or_default(),
             verification_detail: detail.clone(),
-            influenced_by_experience_id: None,
+            influenced_by_experience_id: transfer_provenance
+                .as_ref()
+                .map(|p| p.source_experience_id.clone()),
             final_outcome: if verified {
                 "verified".into()
             } else if ok {
@@ -4896,6 +4925,7 @@ async fn skill_search_and_select_handler(
             "app_id": profile.id,
             "channel": profile.channel,
             "action_id": action_rec.map(|r| r.id),
+            "transfer_provenance": transfer_provenance,
             "detail": detail,
             "steps": step_traces,
             "snapshot": snapshot_meta,

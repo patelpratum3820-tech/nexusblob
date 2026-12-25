@@ -77,6 +77,15 @@ impl ElementSnapshot {
     }
 }
 
+/// Abstract provenance recorded when an unseen app reuses a verified skill
+/// learned on another application. Never carries coordinates, selectors, or permissions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillTransferProvenance {
+    pub source_experience_id: String,
+    pub transferred_from_app: String,
+    pub transferred_skill: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillStepTrace {
     pub step_number: usize,

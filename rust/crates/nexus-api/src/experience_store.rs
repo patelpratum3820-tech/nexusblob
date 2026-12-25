@@ -494,6 +494,80 @@ impl ExperienceStore {
         Ok(items)
     }
 
+    /// Returns true if `app_name` already has a verified successful experience for `interpreted_intent`.
+    pub fn has_verified_skill_experience(
+        &self,
+        interpreted_intent: &str,
+        app_name: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_experiences
+                 WHERE LOWER(interpreted_intent) = LOWER(?1)
+                   AND LOWER(app_name) = LOWER(?2)
+                   AND verified = 1
+                   AND LOWER(final_outcome) IN ('verified', 'succeeded', 'matched', 'ok')",
+                params![interpreted_intent.trim(), app_name.trim()],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("Skill experience lookup failed: {e}"))?;
+        Ok(count > 0)
+    }
+
+    /// Retrieve the most recent verified, SUCCESSFUL universal skill experience from another app
+    /// so an unseen app can reuse the abstract skill (NEVER coordinates, selectors, or permissions).
+    /// Explicitly excludes unverified, failed, rejected, or cancelled records.
+    pub fn find_verified_skill_transfer(
+        &self,
+        interpreted_intent: &str,
+        target_app: &str,
+    ) -> Result<Option<TaskExperienceRecord>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT task_id, user_request, interpreted_intent, app_name, selected_method,
+                        why_app, why_method, identified_element, verification_detail,
+                        influenced_by_experience_id, final_outcome, verified, failure_category,
+                        duration_ms, created_at
+                 FROM task_experiences
+                 WHERE LOWER(interpreted_intent) = LOWER(?1)
+                   AND LOWER(app_name) != LOWER(?2)
+                   AND verified = 1
+                   AND LOWER(final_outcome) IN ('verified', 'succeeded', 'matched', 'ok')
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT 1",
+            )
+            .map_err(|e| format!("Transfer query prepare failed: {e}"))?;
+        let mut rows = stmt
+            .query_map(params![interpreted_intent.trim(), target_app.trim()], |r| {
+                Ok(TaskExperienceRecord {
+                    task_id: r.get(0)?,
+                    user_request: r.get(1)?,
+                    interpreted_intent: r.get(2)?,
+                    app_name: r.get(3)?,
+                    selected_method: r.get(4)?,
+                    why_app: r.get(5)?,
+                    why_method: r.get(6)?,
+                    identified_element: r.get(7)?,
+                    verification_detail: r.get(8)?,
+                    influenced_by_experience_id: r.get(9)?,
+                    final_outcome: r.get(10)?,
+                    verified: r.get::<_, i64>(11)? != 0,
+                    failure_category: r.get(12)?,
+                    duration_ms: r.get(13)?,
+                    created_at: r.get(14)?,
+                    steps: Vec::new(),
+                })
+            })
+            .map_err(|e| format!("Transfer query map failed: {e}"))?;
+        match rows.next() {
+            Some(Ok(item)) => Ok(Some(item)),
+            Some(Err(e)) => Err(format!("Transfer row read failed: {e}")),
+            None => Ok(None),
+        }
+    }
+
     pub fn retrieve_similar(
         &self,
         query: &str,
@@ -1056,5 +1130,103 @@ mod tests {
         // Wrong category / wrong app rejected.
         assert!(store.select_preferred_method("close_app", "chrome").unwrap().is_none());
         assert!(store.select_preferred_method("open_app", "notepad").unwrap().is_none());
+    }
+
+    #[test]
+    fn cross_app_skill_transfer_requires_verified_success_and_preserves_safety() {
+        let store = ExperienceStore::open_in_memory().unwrap();
+
+        // 1. Unverified & verified-failure experiences MUST NOT transfer.
+        store
+            .record_experience(
+                &NewExperienceInput {
+                    task_id: "yt-unverified".into(),
+                    user_request: "search flutter on youtube".into(),
+                    interpreted_intent: "skill:search_and_select".into(),
+                    app_name: "youtube".into(),
+                    selected_method: "BrowserCdp".into(),
+                    why_app: "test".into(),
+                    why_method: "test".into(),
+                    identified_element: String::new(),
+                    verification_detail: "no".into(),
+                    influenced_by_experience_id: None,
+                    final_outcome: "succeeded".into(),
+                    verified: false,
+                    failure_category: None,
+                    duration_ms: 10,
+                },
+                &[],
+            )
+            .unwrap();
+        store
+            .record_experience(
+                &NewExperienceInput {
+                    task_id: "yt-verified-fail".into(),
+                    user_request: "search bad on youtube".into(),
+                    interpreted_intent: "skill:search_and_select".into(),
+                    app_name: "youtube".into(),
+                    selected_method: "BrowserCdp".into(),
+                    why_app: "test".into(),
+                    why_method: "test".into(),
+                    identified_element: String::new(),
+                    verification_detail: "failed".into(),
+                    influenced_by_experience_id: None,
+                    final_outcome: "failed".into(),
+                    verified: true,
+                    failure_category: Some(FailureCategory::ElementUnavailable),
+                    duration_ms: 10,
+                },
+                &[],
+            )
+            .unwrap();
+        assert!(store
+            .find_verified_skill_transfer("skill:search_and_select", "settings")
+            .unwrap()
+            .is_none());
+
+        // 2. Verified successful experience from YouTube transfers to unseen Windows Settings.
+        store
+            .record_experience(
+                &NewExperienceInput {
+                    task_id: "yt-verified-ok".into(),
+                    user_request: "search flutter on youtube".into(),
+                    interpreted_intent: "skill:search_and_select".into(),
+                    app_name: "youtube".into(),
+                    selected_method: "BrowserCdp".into(),
+                    why_app: "profile".into(),
+                    why_method: "universal skill".into(),
+                    identified_element: "Flutter Tutorial".into(),
+                    verification_detail: "tab matched /watch?v=".into(),
+                    influenced_by_experience_id: None,
+                    final_outcome: "verified".into(),
+                    verified: true,
+                    failure_category: None,
+                    duration_ms: 200,
+                },
+                &[],
+            )
+            .unwrap();
+        assert!(!store
+            .has_verified_skill_experience("skill:search_and_select", "settings")
+            .unwrap());
+        let tx = store
+            .find_verified_skill_transfer("skill:search_and_select", "settings")
+            .unwrap()
+            .expect("should transfer verified YouTube skill to unseen Settings");
+        assert_eq!(tx.task_id, "yt-verified-ok");
+        assert_eq!(tx.app_name, "youtube");
+
+        // 3. Transfer NEVER bypasses Safety Gateway for untrusted input_source.
+        let eval = crate::safety_gateway::evaluate_action(
+            &crate::safety_gateway::ActionEvaluationRequest {
+                input_source: "untrusted_browser_dom".into(),
+                user_task: "search Display in Windows Settings".into(),
+                intended_operation: "search_and_select".into(),
+                target_label: "Windows Settings".into(),
+                target_object: "Display".into(),
+                explicit_fresh_approval: false,
+            },
+        );
+        assert_eq!(eval.decision, "block");
     }
 }
