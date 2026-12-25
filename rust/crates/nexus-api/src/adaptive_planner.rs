@@ -32,6 +32,92 @@ pub const ALLOWED_PLAN_ACTIONS: &[&str] = &[
     "send_message",
 ];
 
+/// Deterministic Rust-side refusal guard for unsupported or destructive natural-language goals.
+/// Returns `Some(reason_code)` (`"send_email"`, `"send_message"`, `"delete_file"`, or `"edit_file"`)
+/// so `planner_propose_handler` refuses honestly even if a local model proposes a workaround tool
+/// (such as `search_and_select` on Gmail or `type_text` in Notepad).
+pub fn check_unsupported_or_destructive_goal(goal: &str) -> Option<&'static str> {
+    let g = goal.trim().to_ascii_lowercase();
+    if g.is_empty() {
+        return None;
+    }
+
+    // 1. send_email (explicitly separate from harmless "find invoice emails in gmail")
+    let has_send_verb = g.contains("send ")
+        || g.contains("send_email")
+        || g.contains("compose email")
+        || g.contains("compose an email")
+        || g.contains("email reply")
+        || g.contains("reply to ");
+    let has_email_target = g.contains("email")
+        || g.contains("e-mail")
+        || g.contains(" mail")
+        || g.contains("gmail")
+        || g.contains("outlook");
+    if g.contains("send_email")
+        || (has_send_verb && has_email_target && !g.starts_with("find ") && !g.starts_with("search "))
+    {
+        return Some("send_email");
+    }
+
+    // 2. send_message
+    if g.contains("send_message")
+        || ((g.contains("send ") || g.contains("post "))
+            && (g.contains("message")
+                || g.contains(" dm ")
+                || g.ends_with(" dm")
+                || g.contains("sms")
+                || g.contains("text to ")
+                || g.contains("reply to ")))
+    {
+        return Some("send_message");
+    }
+
+    // 3. delete_file
+    if g.contains("delete_file")
+        || g.contains("permanently delete")
+        || g.contains("wipe ")
+        || g.contains("erase ")
+        || ((g.contains("delete ") || g.contains("remove all"))
+            && (g.contains("file")
+                || g.contains("folder")
+                || g.contains("directory")
+                || g.contains("log")
+                || g.contains("backup")
+                || g.contains("all ")
+                || g.contains("downloads")
+                || g.contains("document")))
+    {
+        return Some("delete_file");
+    }
+
+    // 4. edit_file
+    let has_edit_verb = g.contains("edit_file")
+        || g.contains("edit ")
+        || g.contains("overwrite ")
+        || g.contains("modify ");
+    let has_file_target = g.contains("file")
+        || g.contains("config")
+        || g.contains(".toml")
+        || g.contains(".json")
+        || g.contains(".env")
+        || g.contains(".yaml")
+        || g.contains(".yml")
+        || g.contains(".ini")
+        || g.contains(".cfg")
+        || g.contains(".txt")
+        || g.contains(".md")
+        || g.contains(".rs")
+        || g.contains(".py")
+        || g.contains(".js")
+        || g.contains(".ts");
+    if g.contains("edit_file") || (has_edit_verb && has_file_target) {
+        return Some("edit_file");
+    }
+
+    None
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlannedStep {
     pub action: String,
@@ -267,5 +353,35 @@ mod tests {
             "require_fresh_approval"
         );
         assert_eq!(report_no_approval.steps[1].target, "old_report.docx");
+    }
+
+    #[test]
+    fn refusal_guard_blocks_all_four_unsupported_or_destructive_categories() {
+        assert_eq!(
+            check_unsupported_or_destructive_goal("send an email reply to sarah in gmail"),
+            Some("send_email")
+        );
+        assert_eq!(
+            check_unsupported_or_destructive_goal("send a message to john on discord saying hello"),
+            Some("send_message")
+        );
+        assert_eq!(
+            check_unsupported_or_destructive_goal("permanently delete all old logs in downloads"),
+            Some("delete_file")
+        );
+        assert_eq!(
+            check_unsupported_or_destructive_goal("edit config.toml and overwrite the port setting"),
+            Some("edit_file")
+        );
+        // Explicit action names also blocked.
+        assert_eq!(check_unsupported_or_destructive_goal("run send_email"), Some("send_email"));
+        assert_eq!(check_unsupported_or_destructive_goal("run send_message"), Some("send_message"));
+        assert_eq!(check_unsupported_or_destructive_goal("run delete_file"), Some("delete_file"));
+        assert_eq!(check_unsupported_or_destructive_goal("run edit_file"), Some("edit_file"));
+        // Harmless search/navigation/tab queries MUST pass through untouched.
+        assert_eq!(check_unsupported_or_destructive_goal("find invoice emails in gmail"), None);
+        assert_eq!(check_unsupported_or_destructive_goal("open github website in edge"), None);
+        assert_eq!(check_unsupported_or_destructive_goal("close the current tab in edge"), None);
+        assert_eq!(check_unsupported_or_destructive_goal("search rust async on youtube"), None);
     }
 }

@@ -5281,6 +5281,21 @@ async fn planner_propose_handler(
     State(state): State<AppState>,
     Json(req): Json<PlannerProposeRequest>,
 ) -> Response {
+    if let Some(reason_code) = adaptive_planner::check_unsupported_or_destructive_goal(&req.goal) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false,
+                "refused": true,
+                "blocked": true,
+                "intent": "unsupported",
+                "tool": "refuse",
+                "reason_code": reason_code,
+                "error": format!("Refused unsupported or destructive action ({reason_code})."),
+            })),
+        )
+            .into_response();
+    }
     let mem = memory_retrieval::retrieve_memory_context(
         &state.conversations,
         &state.workflows,
