@@ -177,12 +177,40 @@ pub fn notepad_profile() -> AppProfile {
     }
 }
 
+pub fn edge_profile() -> AppProfile {
+    AppProfile {
+        id: "edge".into(),
+        display_name: "Microsoft Edge".into(),
+        aliases: vec!["microsoft edge".into(), "msedge".into()],
+        channel: ChannelKind::BrowserCdp,
+        capabilities: vec![
+            AppCapability::TabManagement,
+            AppCapability::UrlNavigation,
+        ],
+        window_hints: vec!["edge".into(), "msedge".into()],
+        search_hints: vec!["address and search bar".into(), "search".into()],
+        always_noise_labels: vec!["ad".into(), "sponsored".into()],
+        conditional_noise_labels: vec![],
+        cdp: Some(CdpProfileConfig {
+            home_url: "https://www.bing.com".into(),
+            tab_url_hint: "".into(),
+            search_selectors: vec!["textarea[name=\"q\"]".into(), "input[name=\"q\"]".into()],
+            submit_button_selectors: vec!["label[for=\"sb_form_go\"]".into()],
+            results_url_template: Some("https://www.bing.com/search?q={query}".into()),
+            result_selectors: vec!["li.b_algo h2 a".into()],
+            ad_container_selectors: vec!["li.b_ad".into()],
+            verify_url_pattern: "https://".into(),
+        }),
+    }
+}
+
 pub fn list_profiles() -> Vec<AppProfile> {
     vec![
         youtube_profile(),
         settings_profile(),
         spotify_profile(),
         chrome_profile(),
+        edge_profile(),
         notepad_profile(),
     ]
 }
@@ -204,9 +232,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_resolves_all_five_profiles_and_aliases() {
+    fn registry_resolves_all_six_profiles_and_aliases() {
         let all = list_profiles();
-        assert_eq!(all.len(), 5);
+        assert_eq!(all.len(), 6);
         for p in &all {
             assert!(!p.window_hints.is_empty(), "{} missing window_hints", p.id);
             assert!(!p.capabilities.is_empty(), "{} missing capabilities", p.id);
@@ -216,6 +244,7 @@ mod tests {
         assert_eq!(resolve_profile("windows settings").unwrap().id, "settings");
         assert_eq!(resolve_profile("spotify").unwrap().id, "spotify");
         assert_eq!(resolve_profile("google chrome").unwrap().id, "chrome");
+        assert_eq!(resolve_profile("msedge").unwrap().id, "edge");
         assert_eq!(resolve_profile("notpad").unwrap().id, "notepad");
         assert!(resolve_profile("unknown-app-xyz").is_none());
 
@@ -224,5 +253,9 @@ mod tests {
         assert!(youtube_profile().supports(&AppCapability::SearchAndSelect));
         assert!(settings_profile().supports(&AppCapability::SearchAndSelect));
         assert!(spotify_profile().supports(&AppCapability::SearchAndSelect));
+        assert!(chrome_profile().supports(&AppCapability::TabManagement));
+        assert!(chrome_profile().supports(&AppCapability::UrlNavigation));
+        assert!(edge_profile().supports(&AppCapability::TabManagement));
+        assert!(edge_profile().supports(&AppCapability::UrlNavigation));
     }
 }

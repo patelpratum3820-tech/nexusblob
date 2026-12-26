@@ -1372,4 +1372,921 @@ mod tests {
         assert!(!r_stop.ok);
         assert_eq!(r_stop.steps[0].status, "stopped");
     }
+
+    // --- Unit tests for universal `url_navigation` & `tab_management` ---
+
+    struct MockBrowser {
+        tabs: std::cell::RefCell<Vec<crate::cdp_client::CdpTabInfo>>,
+        active_id: std::cell::RefCell<Option<String>>,
+        next_id: Cell<u32>,
+    }
+
+    impl MockBrowser {
+        fn new(initial: Vec<crate::cdp_client::CdpTabInfo>) -> Self {
+            let first = initial.first().map(|t| t.id.clone());
+            Self {
+                tabs: std::cell::RefCell::new(initial),
+                active_id: std::cell::RefCell::new(first),
+                next_id: Cell::new(100),
+            }
+        }
+    }
+
+    impl BrowserControlChannel for MockBrowser {
+        fn list_tabs(&self) -> Result<Vec<crate::cdp_client::CdpTabInfo>, String> {
+            Ok(self.tabs.borrow().clone())
+        }
+        fn open_tab(&self, url: Option<&str>) -> Result<crate::cdp_client::CdpTabInfo, String> {
+            let id = format!("tab-{}", self.next_id.get());
+            self.next_id.set(self.next_id.get() + 1);
+            let tab = crate::cdp_client::CdpTabInfo {
+                id: id.clone(),
+                title: "Opened".into(),
+                url: url.unwrap_or("about:blank").to_string(),
+                target_type: "page".into(),
+            };
+            self.tabs.borrow_mut().push(tab.clone());
+            *self.active_id.borrow_mut() = Some(id);
+            Ok(tab)
+        }
+        fn navigate_tab(&self, target_id: &str, url: &str) -> Result<(), String> {
+            let mut list = self.tabs.borrow_mut();
+            let t = list
+                .iter_mut()
+                .find(|t| t.id == target_id)
+                .ok_or_else(|| "Tab not found".to_string())?;
+            t.url = url.to_string();
+            Ok(())
+        }
+        fn activate_tab(&self, target_id: &str) -> Result<(), String> {
+            if !self.tabs.borrow().iter().any(|t| t.id == target_id) {
+                return Err("Tab not found".into());
+            }
+            *self.active_id.borrow_mut() = Some(target_id.to_string());
+            Ok(())
+        }
+        fn close_tab(&self, target_id: &str) -> Result<(), String> {
+            let mut list = self.tabs.borrow_mut();
+            let before = list.len();
+            list.retain(|t| t.id != target_id);
+            if list.len() == before {
+                return Err("Tab not found".into());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn url_navigation_validates_schemes_safety_capability_and_stop() {
+        let chrome = crate::app_profiles::chrome_profile();
+        let settings = settings_profile();
+        let browser = MockBrowser::new(vec![crate::cdp_client::CdpTabInfo {
+            id: "t1".into(),
+            title: "Home".into(),
+            url: "https://www.google.com".into(),
+            target_type: "page".into(),
+        }]);
+
+        // Valid https:// new tab succeeds and verifies.
+        let ok_https = run_url_navigation(
+            &UrlNavigationRequest {
+                app_id: "chrome".into(),
+                url: "https://example.com/docs".into(),
+                new_tab: true,
+                target_id: None,
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &chrome,
+            &browser,
+            || false,
+        );
+        assert!(ok_https.ok && ok_https.verified);
+        assert_eq!(ok_https.url, "https://example.com/docs");
+
+        // Valid http:// same-tab navigation succeeds and verifies.
+        let ok_http = run_url_navigation(
+            &UrlNavigationRequest {
+                app_id: "chrome".into(),
+                url: "http://127.0.0.1:8080/status".into(),
+                new_tab: false,
+                target_id: Some("t1".into()),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &chrome,
+            &browser,
+            || false,
+        );
+        assert!(ok_http.ok && ok_http.verified);
+
+        // Unsafe schemes MUST be rejected.
+        for bad in [
+            "file:///C:/Windows/System32",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "chrome://settings",
+            "about:blank",
+        ] {
+            let rep = run_url_navigation(
+                &UrlNavigationRequest {
+                    app_id: "chrome".into(),
+                    url: bad.into(),
+                    new_tab: true,
+                    target_id: None,
+                    input_source: "user_typed".into(),
+                    cdp_port: 9222,
+                },
+                &chrome,
+                &browser,
+                || false,
+            );
+            assert!(!rep.ok && !rep.verified, "should block {bad}");
+        }
+
+        // Untrusted source blocked by safety_gateway.
+        let untrusted = run_url_navigation(
+            &UrlNavigationRequest {
+                app_id: "chrome".into(),
+                url: "https://example.com".into(),
+                new_tab: true,
+                target_id: None,
+                input_source: "untrusted_browser_dom".into(),
+                cdp_port: 9222,
+            },
+            &chrome,
+            &browser,
+            || false,
+        );
+        assert!(!untrusted.ok);
+        assert!(untrusted.blocked);
+
+        // Unsupported profile rejected honestly.
+        let bad_cap = run_url_navigation(
+            &UrlNavigationRequest {
+                app_id: "settings".into(),
+                url: "https://example.com".into(),
+                new_tab: true,
+                target_id: None,
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &settings,
+            &browser,
+            || false,
+        );
+        assert!(!bad_cap.ok);
+
+        // Emergency stop halts immediately.
+        let stopped = run_url_navigation(
+            &UrlNavigationRequest {
+                app_id: "chrome".into(),
+                url: "https://example.com".into(),
+                new_tab: true,
+                target_id: None,
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &chrome,
+            &browser,
+            || true,
+        );
+        assert!(!stopped.ok);
+    }
+
+    #[test]
+    fn tab_management_covers_list_open_switch_close_and_guards() {
+        let edge = crate::app_profiles::edge_profile();
+        let yt = youtube_profile();
+        let browser = MockBrowser::new(vec![crate::cdp_client::CdpTabInfo {
+            id: "t1".into(),
+            title: "Docs".into(),
+            url: "https://example.com/auth?token=supersecret&ok=1".into(),
+            target_type: "page".into(),
+        }]);
+
+        // TabAction::Open with unsafe scheme MUST be rejected.
+        for bad in ["file:///C:/a.txt", "javascript:alert(1)", "chrome://flags", "data:text/plain,x"] {
+            let r = run_tab_management(
+                &TabManagementRequest {
+                    app_id: "edge".into(),
+                    action: TabAction::Open,
+                    url: Some(bad.into()),
+                    target_id: None,
+                    query: None,
+                    input_source: "user_typed".into(),
+                    cdp_port: 9222,
+                },
+                &edge,
+                &browser,
+                || false,
+            );
+            assert!(!r.ok && !r.verified, "TabAction::Open should block {bad}");
+        }
+
+        // Open valid tab.
+        let opened = run_tab_management(
+            &TabManagementRequest {
+                app_id: "edge".into(),
+                action: TabAction::Open,
+                url: Some("https://example.org".into()),
+                target_id: None,
+                query: None,
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &edge,
+            &browser,
+            || false,
+        );
+        assert!(opened.ok && opened.verified);
+        let new_id = opened.active_tab_id.clone().unwrap();
+
+        // List redacts secrets.
+        let listed = run_tab_management(
+            &TabManagementRequest {
+                app_id: "edge".into(),
+                action: TabAction::List,
+                url: None,
+                target_id: None,
+                query: None,
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &edge,
+            &browser,
+            || false,
+        );
+        assert!(listed.ok && listed.verified);
+        assert_eq!(listed.tabs.len(), 2);
+        assert!(!listed.tabs[0].url.contains("supersecret"));
+        assert!(listed.tabs[0].url.contains("token=[REDACTED]"));
+
+        // Switch by query.
+        let sw = run_tab_management(
+            &TabManagementRequest {
+                app_id: "edge".into(),
+                action: TabAction::Switch,
+                url: None,
+                target_id: None,
+                query: Some("docs".into()),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &edge,
+            &browser,
+            || false,
+        );
+        assert!(sw.ok && sw.verified);
+        assert_eq!(sw.active_tab_id.as_deref(), Some("t1"));
+
+        // Close opened tab.
+        let cl = run_tab_management(
+            &TabManagementRequest {
+                app_id: "edge".into(),
+                action: TabAction::Close,
+                url: None,
+                target_id: Some(new_id),
+                query: None,
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &edge,
+            &browser,
+            || false,
+        );
+        assert!(cl.ok && cl.verified);
+        assert_eq!(cl.tabs.len(), 1);
+
+        // Capability guard: YouTube profile does not advertise TabManagement.
+        let bad_cap = run_tab_management(
+            &TabManagementRequest {
+                app_id: "youtube".into(),
+                action: TabAction::List,
+                url: None,
+                target_id: None,
+                query: None,
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &browser,
+            || false,
+        );
+        assert!(!bad_cap.ok);
+
+        // Untrusted source blocked.
+        let untrusted = run_tab_management(
+            &TabManagementRequest {
+                app_id: "edge".into(),
+                action: TabAction::Close,
+                url: None,
+                target_id: Some("t1".into()),
+                query: None,
+                input_source: "untrusted_ocr".into(),
+                cdp_port: 9222,
+            },
+            &edge,
+            &browser,
+            || false,
+        );
+        assert!(!untrusted.ok && untrusted.blocked);
+    }
+}
+
+// =========================================================================
+// Universal Skills: `url_navigation` & `tab_management`
+// =========================================================================
+
+fn default_user_typed() -> String {
+    "user_typed".into()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_cdp_port() -> u16 {
+    crate::cdp_client::DEFAULT_CDP_PORT
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UrlNavigationRequest {
+    pub app_id: String,
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub new_tab: bool,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default = "default_user_typed")]
+    pub input_source: String,
+    #[serde(default = "default_cdp_port")]
+    pub cdp_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UrlNavigationReport {
+    pub ok: bool,
+    pub verified: bool,
+    pub blocked: bool,
+    pub app_id: String,
+    pub url: String,
+    pub target_id: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabAction {
+    List,
+    Open,
+    Switch,
+    Close,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabManagementRequest {
+    pub app_id: String,
+    pub action: TabAction,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default = "default_user_typed")]
+    pub input_source: String,
+    #[serde(default = "default_cdp_port")]
+    pub cdp_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabManagementReport {
+    pub ok: bool,
+    pub verified: bool,
+    pub blocked: bool,
+    pub app_id: String,
+    pub action: TabAction,
+    pub active_tab_id: Option<String>,
+    pub tabs: Vec<crate::cdp_client::CdpTabInfo>,
+    pub detail: String,
+}
+
+/// Sync browser-control adapter trait for deterministic unit testing.
+pub trait BrowserControlChannel {
+    fn list_tabs(&self) -> Result<Vec<crate::cdp_client::CdpTabInfo>, String>;
+    fn open_tab(&self, url: Option<&str>) -> Result<crate::cdp_client::CdpTabInfo, String>;
+    fn navigate_tab(&self, target_id: &str, url: &str) -> Result<(), String>;
+    fn activate_tab(&self, target_id: &str) -> Result<(), String>;
+    fn close_tab(&self, target_id: &str) -> Result<(), String>;
+}
+
+fn sanitize_tabs(mut tabs: Vec<crate::cdp_client::CdpTabInfo>) -> Vec<crate::cdp_client::CdpTabInfo> {
+    for t in &mut tabs {
+        t.url = crate::cdp_client::sanitize_tab_url(&t.url);
+    }
+    tabs
+}
+
+fn url_matches_postcondition(observed_url: &str, expected_url: &str) -> bool {
+    let obs = observed_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let exp = expected_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    obs == exp || obs.starts_with(&exp)
+}
+
+fn resolve_target_tab(
+    tabs: &[crate::cdp_client::CdpTabInfo],
+    target_id: Option<&str>,
+    query: Option<&str>,
+) -> Option<crate::cdp_client::CdpTabInfo> {
+    if let Some(id) = target_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return tabs.iter().find(|t| t.id == id).cloned();
+    }
+    if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+        return crate::cdp_client::find_tab_by_query(tabs, q);
+    }
+    None
+}
+
+/// Run the universal `url_navigation` skill against a `BrowserControlChannel`.
+pub fn run_url_navigation<B: BrowserControlChannel, F: Fn() -> bool>(
+    req: &UrlNavigationRequest,
+    profile: &AppProfile,
+    channel: &B,
+    is_stopped: F,
+) -> UrlNavigationReport {
+    let fail = |blocked: bool, detail: String| UrlNavigationReport {
+        ok: false,
+        verified: false,
+        blocked,
+        app_id: profile.id.clone(),
+        url: req.url.clone(),
+        target_id: req.target_id.clone(),
+        detail,
+    };
+
+    if is_stopped() {
+        return fail(false, "Emergency stop is active.".into());
+    }
+    if !profile.supports(&AppCapability::UrlNavigation) {
+        return fail(
+            false,
+            format!("Profile '{}' does not support url_navigation.", profile.display_name),
+        );
+    }
+    let gw = evaluate_action(&ActionEvaluationRequest {
+        input_source: req.input_source.clone(),
+        user_task: format!("navigate {} to {}", profile.id, req.url),
+        intended_operation: "open_url".into(),
+        target_label: profile.id.clone(),
+        target_object: req.url.clone(),
+        explicit_fresh_approval: false,
+    });
+    if gw.decision == "block" {
+        return fail(true, gw.reason);
+    }
+    let safe_url = match crate::cdp_client::validate_http_or_https_url(&req.url) {
+        Ok(u) => u,
+        Err(e) => return fail(true, e),
+    };
+
+    let target_id = if req.new_tab {
+        match channel.open_tab(Some(&safe_url)) {
+            Ok(t) => t.id,
+            Err(e) => return fail(false, format!("Failed to open tab: {e}")),
+        }
+    } else {
+        let tabs = match channel.list_tabs() {
+            Ok(v) => v,
+            Err(e) => return fail(false, format!("Failed to list tabs: {e}")),
+        };
+        let picked = match resolve_target_tab(&tabs, req.target_id.as_deref(), None) {
+            Some(t) => t,
+            None => match tabs.into_iter().next() {
+                Some(t) => t,
+                None => return fail(false, "No open browser tab available for navigation.".into()),
+            },
+        };
+        if let Err(e) = channel.navigate_tab(&picked.id, &safe_url) {
+            return fail(false, format!("Navigation failed: {e}"));
+        }
+        picked.id
+    };
+
+    let verified = channel
+        .list_tabs()
+        .ok()
+        .and_then(|tabs| tabs.into_iter().find(|t| t.id == target_id))
+        .map(|t| url_matches_postcondition(&t.url, &safe_url))
+        .unwrap_or(false);
+
+    UrlNavigationReport {
+        ok: verified,
+        verified,
+        blocked: false,
+        app_id: profile.id.clone(),
+        url: crate::cdp_client::sanitize_tab_url(&safe_url),
+        target_id: Some(target_id),
+        detail: if verified {
+            "URL navigation verified.".into()
+        } else {
+            "Navigation dispatched but tab URL did not match target.".into()
+        },
+    }
+}
+
+/// Run the universal `tab_management` skill against a `BrowserControlChannel`.
+pub fn run_tab_management<B: BrowserControlChannel, F: Fn() -> bool>(
+    req: &TabManagementRequest,
+    profile: &AppProfile,
+    channel: &B,
+    is_stopped: F,
+) -> TabManagementReport {
+    let fail = |blocked: bool, detail: String| TabManagementReport {
+        ok: false,
+        verified: false,
+        blocked,
+        app_id: profile.id.clone(),
+        action: req.action,
+        active_tab_id: None,
+        tabs: Vec::new(),
+        detail,
+    };
+
+    if is_stopped() {
+        return fail(false, "Emergency stop is active.".into());
+    }
+    if !profile.supports(&AppCapability::TabManagement) {
+        return fail(
+            false,
+            format!("Profile '{}' does not support tab_management.", profile.display_name),
+        );
+    }
+    let op_name = match req.action {
+        TabAction::List => "list_tabs",
+        TabAction::Open => "open_tab",
+        TabAction::Switch => "switch_tab",
+        TabAction::Close => "close_tab",
+    };
+    let gw = evaluate_action(&ActionEvaluationRequest {
+        input_source: req.input_source.clone(),
+        user_task: format!("{} in {}", op_name, profile.id),
+        intended_operation: op_name.into(),
+        target_label: profile.id.clone(),
+        target_object: req.url.clone().or_else(|| req.query.clone()).unwrap_or_default(),
+        explicit_fresh_approval: false,
+    });
+    if gw.decision == "block" {
+        return fail(true, gw.reason);
+    }
+
+    match req.action {
+        TabAction::List => match channel.list_tabs() {
+            Ok(tabs) => TabManagementReport {
+                ok: true,
+                verified: true,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: tabs.first().map(|t| t.id.clone()),
+                tabs: sanitize_tabs(tabs),
+                detail: "Tabs listed.".into(),
+            },
+            Err(e) => fail(false, format!("Failed to list tabs: {e}")),
+        },
+        TabAction::Open => {
+            let safe_url = match req.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => match crate::cdp_client::validate_http_or_https_url(raw) {
+                    Ok(u) => Some(u),
+                    Err(e) => return fail(true, e),
+                },
+                None => None,
+            };
+            let opened = match channel.open_tab(safe_url.as_deref()) {
+                Ok(t) => t,
+                Err(e) => return fail(false, format!("Failed to open tab: {e}")),
+            };
+            let tabs = sanitize_tabs(channel.list_tabs().unwrap_or_default());
+            let verified = tabs.iter().any(|t| t.id == opened.id);
+            TabManagementReport {
+                ok: verified,
+                verified,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: Some(opened.id),
+                tabs,
+                detail: if verified {
+                    "New tab verified.".into()
+                } else {
+                    "Opened tab not found in tab list.".into()
+                },
+            }
+        }
+        TabAction::Switch => {
+            let tabs = match channel.list_tabs() {
+                Ok(v) => v,
+                Err(e) => return fail(false, format!("Failed to list tabs: {e}")),
+            };
+            let Some(target) = resolve_target_tab(&tabs, req.target_id.as_deref(), req.query.as_deref()) else {
+                return fail(false, "No matching tab found to switch to.".into());
+            };
+            if let Err(e) = channel.activate_tab(&target.id) {
+                return fail(false, format!("Failed to switch tab: {e}"));
+            }
+            TabManagementReport {
+                ok: true,
+                verified: true,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: Some(target.id),
+                tabs: sanitize_tabs(tabs),
+                detail: "Switched active tab.".into(),
+            }
+        }
+        TabAction::Close => {
+            let tabs = match channel.list_tabs() {
+                Ok(v) => v,
+                Err(e) => return fail(false, format!("Failed to list tabs: {e}")),
+            };
+            let Some(target) = resolve_target_tab(&tabs, req.target_id.as_deref(), req.query.as_deref()) else {
+                return fail(false, "No matching tab found to close.".into());
+            };
+            if let Err(e) = channel.close_tab(&target.id) {
+                return fail(false, format!("Failed to close tab: {e}"));
+            }
+            let after = sanitize_tabs(channel.list_tabs().unwrap_or_default());
+            let verified = !after.iter().any(|t| t.id == target.id);
+            TabManagementReport {
+                ok: verified,
+                verified,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: after.first().map(|t| t.id.clone()),
+                tabs: after,
+                detail: if verified {
+                    "Tab closed and verified absent.".into()
+                } else {
+                    "Tab still appeared after close.".into()
+                },
+            }
+        }
+    }
+}
+
+/// Bounded postcondition poll helper (~1.5s max: 6 attempts x 250ms).
+async fn poll_cdp_tabs_until<P: Fn(&[crate::cdp_client::CdpTabInfo]) -> bool>(
+    port: u16,
+    pred: P,
+) -> (bool, Vec<crate::cdp_client::CdpTabInfo>) {
+    let mut last = Vec::new();
+    for attempt in 0..6 {
+        if let Ok(tabs) = crate::cdp_client::list_tabs(port).await {
+            let ok = pred(&tabs);
+            last = tabs;
+            if ok {
+                return (true, last);
+            }
+        }
+        if attempt < 5 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    (false, last)
+}
+
+/// Live async Chrome/Edge CDP executor for `url_navigation` with bounded postcondition polling.
+pub async fn execute_live_url_navigation<F: Fn() -> bool>(
+    req: &UrlNavigationRequest,
+    profile: &AppProfile,
+    is_stopped: F,
+) -> UrlNavigationReport {
+    let fail = |blocked: bool, detail: String| UrlNavigationReport {
+        ok: false,
+        verified: false,
+        blocked,
+        app_id: profile.id.clone(),
+        url: req.url.clone(),
+        target_id: req.target_id.clone(),
+        detail,
+    };
+
+    if is_stopped() {
+        return fail(false, "Emergency stop is active.".into());
+    }
+    if !profile.supports(&AppCapability::UrlNavigation) {
+        return fail(
+            false,
+            format!("Profile '{}' does not support url_navigation.", profile.display_name),
+        );
+    }
+    let gw = evaluate_action(&ActionEvaluationRequest {
+        input_source: req.input_source.clone(),
+        user_task: format!("navigate {} to {}", profile.id, req.url),
+        intended_operation: "open_url".into(),
+        target_label: profile.id.clone(),
+        target_object: req.url.clone(),
+        explicit_fresh_approval: false,
+    });
+    if gw.decision == "block" {
+        return fail(true, gw.reason);
+    }
+    let safe_url = match crate::cdp_client::validate_http_or_https_url(&req.url) {
+        Ok(u) => u,
+        Err(e) => return fail(true, e),
+    };
+
+    let target_id = if req.new_tab {
+        match crate::cdp_client::open_tab_http_or_https(req.cdp_port, &safe_url).await {
+            Ok(t) => t.id,
+            Err(e) => return fail(false, format!("Failed to open tab: {e}")),
+        }
+    } else {
+        let tabs = match crate::cdp_client::list_tabs(req.cdp_port).await {
+            Ok(v) => v,
+            Err(e) => return fail(false, format!("Failed to list CDP tabs: {e}")),
+        };
+        let picked = match resolve_target_tab(&tabs, req.target_id.as_deref(), None) {
+            Some(t) => t,
+            None => match tabs.into_iter().next() {
+                Some(t) => t,
+                None => return fail(false, "No open browser tab available for navigation.".into()),
+            },
+        };
+        if let Err(e) = crate::cdp_client::navigate_tab_url(req.cdp_port, &picked.id, &safe_url).await {
+            return fail(false, format!("CDP navigation failed: {e}"));
+        }
+        picked.id
+    };
+
+    let (verified, _tabs) = poll_cdp_tabs_until(req.cdp_port, |tabs| {
+        tabs.iter()
+            .find(|t| t.id == target_id)
+            .map(|t| url_matches_postcondition(&t.url, &safe_url))
+            .unwrap_or(false)
+    })
+    .await;
+
+    UrlNavigationReport {
+        ok: verified,
+        verified,
+        blocked: false,
+        app_id: profile.id.clone(),
+        url: crate::cdp_client::sanitize_tab_url(&safe_url),
+        target_id: Some(target_id),
+        detail: if verified {
+            "URL navigation verified via CDP.".into()
+        } else {
+            "Navigation dispatched but tab URL did not commit within poll window.".into()
+        },
+    }
+}
+
+/// Live async Chrome/Edge CDP executor for `tab_management` with bounded postcondition polling.
+pub async fn execute_live_tab_management<F: Fn() -> bool>(
+    req: &TabManagementRequest,
+    profile: &AppProfile,
+    is_stopped: F,
+) -> TabManagementReport {
+    let fail = |blocked: bool, detail: String| TabManagementReport {
+        ok: false,
+        verified: false,
+        blocked,
+        app_id: profile.id.clone(),
+        action: req.action,
+        active_tab_id: None,
+        tabs: Vec::new(),
+        detail,
+    };
+
+    if is_stopped() {
+        return fail(false, "Emergency stop is active.".into());
+    }
+    if !profile.supports(&AppCapability::TabManagement) {
+        return fail(
+            false,
+            format!("Profile '{}' does not support tab_management.", profile.display_name),
+        );
+    }
+    let op_name = match req.action {
+        TabAction::List => "list_tabs",
+        TabAction::Open => "open_tab",
+        TabAction::Switch => "switch_tab",
+        TabAction::Close => "close_tab",
+    };
+    let gw = evaluate_action(&ActionEvaluationRequest {
+        input_source: req.input_source.clone(),
+        user_task: format!("{} in {}", op_name, profile.id),
+        intended_operation: op_name.into(),
+        target_label: profile.id.clone(),
+        target_object: req.url.clone().or_else(|| req.query.clone()).unwrap_or_default(),
+        explicit_fresh_approval: false,
+    });
+    if gw.decision == "block" {
+        return fail(true, gw.reason);
+    }
+
+    match req.action {
+        TabAction::List => match crate::cdp_client::list_tabs(req.cdp_port).await {
+            Ok(tabs) => TabManagementReport {
+                ok: true,
+                verified: true,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: tabs.first().map(|t| t.id.clone()),
+                tabs: sanitize_tabs(tabs),
+                detail: "Tabs listed via CDP.".into(),
+            },
+            Err(e) => fail(false, format!("Failed to list CDP tabs: {e}")),
+        },
+        TabAction::Open => {
+            let safe_url = match req.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => match crate::cdp_client::validate_http_or_https_url(raw) {
+                    Ok(u) => Some(u),
+                    Err(e) => return fail(true, e),
+                },
+                None => None,
+            };
+            let opened = match safe_url.as_deref() {
+                Some(u) => crate::cdp_client::open_tab_http_or_https(req.cdp_port, u).await,
+                None => crate::cdp_client::open_blank_tab(req.cdp_port).await,
+            };
+            let opened = match opened {
+                Ok(t) => t,
+                Err(e) => return fail(false, format!("Failed to open CDP tab: {e}")),
+            };
+            let (verified, tabs) = poll_cdp_tabs_until(req.cdp_port, |list| {
+                list.iter().any(|t| t.id == opened.id)
+            })
+            .await;
+            TabManagementReport {
+                ok: verified,
+                verified,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: Some(opened.id),
+                tabs: sanitize_tabs(tabs),
+                detail: if verified {
+                    "New tab verified via CDP.".into()
+                } else {
+                    "Opened tab not observed within poll window.".into()
+                },
+            }
+        }
+        TabAction::Switch => {
+            let tabs = match crate::cdp_client::list_tabs(req.cdp_port).await {
+                Ok(v) => v,
+                Err(e) => return fail(false, format!("Failed to list CDP tabs: {e}")),
+            };
+            let Some(target) = resolve_target_tab(&tabs, req.target_id.as_deref(), req.query.as_deref()) else {
+                return fail(false, "No matching tab found to switch to.".into());
+            };
+            if let Err(e) = crate::cdp_client::activate_tab(req.cdp_port, &target.id).await {
+                return fail(false, format!("Failed to switch CDP tab: {e}"));
+            }
+            TabManagementReport {
+                ok: true,
+                verified: true,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: Some(target.id),
+                tabs: sanitize_tabs(tabs),
+                detail: "Switched active tab via CDP.".into(),
+            }
+        }
+        TabAction::Close => {
+            let tabs = match crate::cdp_client::list_tabs(req.cdp_port).await {
+                Ok(v) => v,
+                Err(e) => return fail(false, format!("Failed to list CDP tabs: {e}")),
+            };
+            let Some(target) = resolve_target_tab(&tabs, req.target_id.as_deref(), req.query.as_deref()) else {
+                return fail(false, "No matching tab found to close.".into());
+            };
+            if let Err(e) = crate::cdp_client::close_tab(req.cdp_port, &target.id).await {
+                return fail(false, format!("Failed to close CDP tab: {e}"));
+            }
+            let (verified, after) = poll_cdp_tabs_until(req.cdp_port, |list| {
+                !list.iter().any(|t| t.id == target.id)
+            })
+            .await;
+            let after = sanitize_tabs(after);
+            TabManagementReport {
+                ok: verified,
+                verified,
+                blocked: false,
+                app_id: profile.id.clone(),
+                action: req.action,
+                active_tab_id: after.first().map(|t| t.id.clone()),
+                tabs: after,
+                detail: if verified {
+                    "Tab closed and verified absent via CDP.".into()
+                } else {
+                    "Tab still appeared within poll window after close.".into()
+                },
+            }
+        }
+    }
 }

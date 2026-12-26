@@ -4668,6 +4668,62 @@ async fn skill_profiles_handler() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "profiles": app_profiles::list_profiles() }))
 }
 
+async fn skill_url_navigation_handler(
+    State(state): State<AppState>,
+    Json(req): Json<universal_skill::UrlNavigationRequest>,
+) -> Response {
+    let Some(profile) = app_profiles::resolve_profile(&req.app_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "error": format!("Unsupported app_id '{}'.", req.app_id)
+            })),
+        )
+            .into_response();
+    };
+    let stop_flag = state.computer.emergency_stop.clone();
+    let rep = universal_skill::execute_live_url_navigation(&req, &profile, move || {
+        stop_flag.is_stopped()
+    })
+    .await;
+    let status = if rep.blocked {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(rep)).into_response()
+}
+
+async fn skill_tab_management_handler(
+    State(state): State<AppState>,
+    Json(req): Json<universal_skill::TabManagementRequest>,
+) -> Response {
+    let Some(profile) = app_profiles::resolve_profile(&req.app_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "error": format!("Unsupported app_id '{}'.", req.app_id)
+            })),
+        )
+            .into_response();
+    };
+    let stop_flag = state.computer.emergency_stop.clone();
+    let rep = universal_skill::execute_live_tab_management(&req, &profile, move || {
+        stop_flag.is_stopped()
+    })
+    .await;
+    let status = if rep.blocked {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(rep)).into_response()
+}
+
 /// Thin HTTP handler delegating to `universal_skill` + declarative `app_profiles`.
 async fn skill_search_and_select_handler(
     State(state): State<AppState>,
@@ -5493,6 +5549,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/cdp/tabs/activate", post(cdp_activate_tab_handler))
         .route("/api/skills/profiles", get(skill_profiles_handler))
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
+        .route("/api/skills/url-navigation", post(skill_url_navigation_handler))
+        .route("/api/skills/tab-management", post(skill_tab_management_handler))
         .route("/api/planner/eval-baseline", get(planner_eval_baseline_handler))
         .route("/api/planner/eval-live", get(planner_eval_live_handler))
         .route("/api/planner/eval-generalization", get(planner_eval_generalization_handler))

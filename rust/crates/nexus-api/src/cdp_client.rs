@@ -55,6 +55,38 @@ pub fn validate_https_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Validate a URL strictly to `http://` or `https://` with a non-empty host.
+/// Explicitly rejects `file://`, `javascript:`, `data:`, `vbscript:`, `chrome://`,
+/// `about:`, whitespace/control chars, and oversized URLs.
+pub fn validate_http_or_https_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("URL must be between 1 and 2048 characters".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL must not contain whitespace or control characters".into());
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = low.strip_prefix("https://") {
+        r
+    } else if let Some(r) = low.strip_prefix("http://") {
+        r
+    } else {
+        return Err(
+            "Only http:// or https:// URLs are permitted (blocked unsafe scheme).".into(),
+        );
+    };
+    let host = rest
+        .split(&['/', '?', '#'][..])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if host.is_empty() || host.contains('@') {
+        return Err("URL must include a valid host without embedded credentials.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Strictly validate a CDP `webSocketDebuggerUrl` so NexusBlob never connects
 /// to an unexpected host, mismatched port, or path-traversal endpoint.
 pub fn validate_cdp_ws_url(raw: &str, expected_port: u16) -> Result<String, String> {
@@ -262,6 +294,59 @@ pub async fn open_tab(port: u16, url: &str) -> Result<CdpTabInfo, String> {
         url: item.get("url").and_then(Value::as_str).unwrap_or_default().to_string(),
         target_type: item.get("type").and_then(Value::as_str).unwrap_or("page").to_string(),
     })
+}
+
+/// Open a new browser tab to a validated `http://` or `https://` URL.
+pub async fn open_tab_http_or_https(port: u16, url: &str) -> Result<CdpTabInfo, String> {
+    let safe_url = validate_http_or_https_url(url)?;
+    let path = format!("/json/new?{safe_url}");
+    let (status, bytes) = cdp_request(port, Method::PUT, &path).await?;
+    if status != 200 {
+        return Err(format!("CDP /json/new returned HTTP {status}"));
+    }
+    let item: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid JSON from CDP /json/new: {e}"))?;
+    Ok(CdpTabInfo {
+        id: item.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+        title: item.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
+        url: sanitize_tab_url(item.get("url").and_then(Value::as_str).unwrap_or_default()),
+        target_type: item.get("type").and_then(Value::as_str).unwrap_or("page").to_string(),
+    })
+}
+
+/// Open a new blank browser tab (`about:blank`) without allowing arbitrary user schemes.
+pub async fn open_blank_tab(port: u16) -> Result<CdpTabInfo, String> {
+    let (status, bytes) = cdp_request(port, Method::PUT, "/json/new?about:blank").await?;
+    if status != 200 {
+        return Err(format!("CDP /json/new returned HTTP {status}"));
+    }
+    let item: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid JSON from CDP /json/new: {e}"))?;
+    Ok(CdpTabInfo {
+        id: item.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+        title: item.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
+        url: sanitize_tab_url(item.get("url").and_then(Value::as_str).unwrap_or_default()),
+        target_type: item.get("type").and_then(Value::as_str).unwrap_or("page").to_string(),
+    })
+}
+
+/// Navigate an existing tab to a validated `http://` or `https://` URL via CDP `Page.navigate`.
+pub async fn navigate_tab_url(port: u16, target_id: &str, url: &str) -> Result<(), String> {
+    let safe_url = validate_http_or_https_url(url)?;
+    let ws = get_tab_ws_url(port, target_id).await?;
+    let res = cdp_ws_call(
+        &ws,
+        port,
+        "Page.navigate",
+        serde_json::json!({ "url": safe_url }),
+    )
+    .await?;
+    if let Some(err_text) = res.get("errorText").and_then(Value::as_str) {
+        if !err_text.is_empty() {
+            return Err(format!("CDP Page.navigate error: {err_text}"));
+        }
+    }
+    Ok(())
 }
 
 pub async fn close_tab(port: u16, target_id: &str) -> Result<(), String> {
@@ -510,6 +595,21 @@ mod tests {
         assert!(validate_https_url("file:///C:/Windows/System32").is_err());
         assert!(validate_https_url("javascript:alert(1)").is_err());
         assert!(validate_https_url("https://example.com/a b").is_err());
+    }
+
+    #[test]
+    fn http_or_https_url_guard_allows_web_and_blocks_unsafe_schemes() {
+        assert!(validate_http_or_https_url("https://example.com/docs").is_ok());
+        assert!(validate_http_or_https_url("http://127.0.0.1:8080/health").is_ok());
+        assert!(validate_http_or_https_url("file:///C:/Windows/System32").is_err());
+        assert!(validate_http_or_https_url("javascript:alert(1)").is_err());
+        assert!(validate_http_or_https_url("data:text/html,<script>alert(1)</script>").is_err());
+        assert!(validate_http_or_https_url("vbscript:msgbox(1)").is_err());
+        assert!(validate_http_or_https_url("chrome://settings").is_err());
+        assert!(validate_http_or_https_url("about:blank").is_err());
+        assert!(validate_http_or_https_url("https://").is_err());
+        assert!(validate_http_or_https_url("https://user:pass@example.com").is_err());
+        assert!(validate_http_or_https_url("https://example.com/a b").is_err());
     }
 
     #[test]
