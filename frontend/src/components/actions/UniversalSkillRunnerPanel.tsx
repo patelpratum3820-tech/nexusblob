@@ -14,7 +14,7 @@ import {
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
 
-type SkillId = 'search_and_select' | 'url_navigation' | 'tab_management' | 'text_entry' | 'read_and_explain';
+type SkillId = 'search_and_select' | 'url_navigation' | 'tab_management' | 'text_entry' | 'read_and_explain' | 'ui_control';
 type TabOp = 'list' | 'open' | 'switch' | 'close';
 
 interface ProfileItem {
@@ -39,6 +39,7 @@ const SKILL_META: Array<{ id: SkillId; label: string; icon: React.ReactNode }> =
   { id: 'tab_management', label: 'Tab Manager', icon: <Layers className="w-3.5 h-3.5" /> },
   { id: 'text_entry', label: 'Text Entry', icon: <Type className="w-3.5 h-3.5" /> },
   { id: 'read_and_explain', label: 'Read & Explain', icon: <BookOpen className="w-3.5 h-3.5" /> },
+  { id: 'ui_control', label: 'UI Control', icon: <Play className="w-3.5 h-3.5" /> },
 ];
 
 export const UniversalSkillRunnerPanel: React.FC = () => {
@@ -95,8 +96,10 @@ export const UniversalSkillRunnerPanel: React.FC = () => {
         });
       } else if (selectedSkill === 'text_entry') {
         res = await api.universalSkills.textEntry({ app_id: appId, text, clear_first: clearFirst });
-      } else {
+      } else if (selectedSkill === 'read_and_explain') {
         res = await api.universalSkills.readAndExplain({ app_id: appId, question: query || 'Summarize the visible content concisely.' });
+      } else {
+        res = await api.universalSkills.uiControl({ app_id: appId, control_id: query || 'play_pause' });
       }
       setResult(res);
       emitNexusToast({
@@ -285,6 +288,16 @@ export const UniversalSkillRunnerPanel: React.FC = () => {
           />
         )}
 
+        {selectedSkill === 'ui_control' && (
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Mapped control_id (e.g. play_pause, mute, next, fullscreen, today_button)"
+            className="flex-1 min-w-[220px] px-3 py-1.5 rounded-xl text-xs bg-white/90 border border-slate-200"
+          />
+        )}
+
         <button
           type="button"
           disabled={running}
@@ -344,6 +357,12 @@ export const UniversalSkillRunnerPanel: React.FC = () => {
                   <span className="w-full text-[10px] text-slate-500">{s.detail}</span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {result.before_state !== undefined && result.after_state !== undefined && (
+            <div className="text-[10px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+              {String(result.before_state)} → {String(result.after_state)}
             </div>
           )}
 

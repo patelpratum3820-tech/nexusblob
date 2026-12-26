@@ -21,6 +21,7 @@ pub enum AppCapability {
     UrlNavigation,
     TextEntry,
     ReadAndExplain,
+    UiControl,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -69,6 +70,7 @@ pub fn youtube_profile() -> AppProfile {
             AppCapability::SearchAndSelect,
             AppCapability::UrlNavigation,
             AppCapability::ReadAndExplain,
+            AppCapability::UiControl,
         ],
         window_hints: vec!["youtube".into(), "chrome".into(), "edge".into()],
         search_hints: vec!["search".into()],
@@ -253,6 +255,7 @@ pub fn google_calendar_profile() -> AppProfile {
             AppCapability::UrlNavigation,
             AppCapability::SearchAndSelect,
             AppCapability::ReadAndExplain,
+            AppCapability::UiControl,
         ],
         window_hints: vec!["calendar".into(), "chrome".into()],
         search_hints: vec!["search".into()],

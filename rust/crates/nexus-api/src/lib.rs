@@ -4760,6 +4760,53 @@ async fn skill_read_and_explain_handler(
     (status, Json(rep)).into_response()
 }
 
+async fn skill_ui_control_handler(
+    State(state): State<AppState>,
+    Json(req): Json<universal_skill::UiControlRequest>,
+) -> Response {
+    let Some(profile) = app_profiles::resolve_profile(&req.app_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "error": format!("Unsupported app_id '{}'.", req.app_id)
+            })),
+        )
+            .into_response();
+    };
+    let stop_flag = state.computer.emergency_stop.clone();
+    let rep = universal_skill::execute_live_ui_control(&req, &profile, move || {
+        stop_flag.is_stopped()
+    })
+    .await;
+    let status = if rep.blocked {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    let _ = state.experiences.record_experience(
+        &experience_store::NewExperienceInput {
+            task_id: format!("skill_ui_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()),
+            user_request: format!("ui_control '{}' on {}", req.control_id, profile.display_name),
+            interpreted_intent: "ui_control".into(),
+            app_name: profile.id.clone(),
+            selected_method: "BrowserCdp".into(),
+            why_app: "AppMap registry".into(),
+            why_method: "universal ui_control skill".into(),
+            identified_element: req.control_id.clone(),
+            verification_detail: rep.detail.clone(),
+            influenced_by_experience_id: None,
+            final_outcome: if rep.blocked { "blocked" } else if rep.verified { "verified" } else { "failed" }.into(),
+            verified: rep.verified,
+            failure_category: None,
+            duration_ms: 0,
+        },
+        &[],
+    );
+    (status, Json(rep)).into_response()
+}
+
 async fn skill_url_navigation_handler(
     State(state): State<AppState>,
     Json(req): Json<universal_skill::UrlNavigationRequest>,
@@ -5301,9 +5348,10 @@ async fn planner_propose_skill_handler(
     let bundle = rag_planner::build_context_bundle(&state.experiences, goal, None);
     let base_sys = concat!(
         "You are a conservative desktop skill router. Reply with ONE JSON object ONLY (no markdown):\n",
-        "{\"skill_id\":\"...\",\"app_id\":\"...\",\"query\":\"...\",\"url\":\"...\",\"action\":\"...\",\"text\":\"...\",\"question\":\"...\",\"new_tab\":true}\n",
-        "Valid skill_id: search_and_select, url_navigation, tab_management, text_entry, read_and_explain, refuse.\n",
+        "{\"skill_id\":\"...\",\"app_id\":\"...\",\"query\":\"...\",\"url\":\"...\",\"action\":\"...\",\"text\":\"...\",\"question\":\"...\",\"control_id\":\"...\",\"new_tab\":true}\n",
+        "Valid skill_id: search_and_select, url_navigation, tab_management, text_entry, read_and_explain, ui_control, refuse.\n",
         "Valid app_id: youtube, settings, spotify, chrome, edge, notepad, whatsapp, google_calendar, gmail.\n",
+        "For ui_control on youtube: control_id is one of play_pause, mute, next, fullscreen. On google_calendar: today_button, next_period, prev_period.\n",
         "For read_and_explain (read/summarize/explain emails, chats, calendar schedules, or open notes), set question to what the user wants explained.\n",
         "For tab_management, action is one of: list, open, switch, close.\n",
         "For tab_management switch/close, set query to ONLY the short tab keyword or 1-based index (e.g. \"github\" or \"2\").\n",
@@ -5881,6 +5929,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/skills/profiles", get(skill_profiles_handler))
         .route("/api/skills/app-maps", get(skill_app_maps_handler))
         .route("/api/skills/read-and-explain", post(skill_read_and_explain_handler))
+        .route("/api/skills/ui-control", post(skill_ui_control_handler))
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
         .route("/api/skills/url-navigation", post(skill_url_navigation_handler))
         .route("/api/skills/tab-management", post(skill_tab_management_handler))

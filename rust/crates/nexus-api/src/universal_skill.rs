@@ -2008,6 +2008,135 @@ mod tests {
         let res = summarize_untrusted_content("127.0.0.1:19999", None, framed, Some("summarize")).await;
         assert!(res.is_err());
     }
+
+    #[test]
+    fn ui_control_validates_map_guards_redacts_state_and_detects_no_change() {
+        struct MockCtrl {
+            before: String,
+            after: String,
+        }
+        impl UiControlChannel for MockCtrl {
+            fn read_state(&self, _ctrl: &crate::app_maps::ControlLocator) -> Result<String, String> {
+                Ok(self.before.clone())
+            }
+            fn click_and_read_after(&self, _ctrl: &crate::app_maps::ControlLocator) -> Result<String, String> {
+                Ok(self.after.clone())
+            }
+            fn poll_delay(&self) {}
+        }
+
+        let yt = youtube_profile();
+        let ch = MockCtrl {
+            before: "aria=Pause;paused=false".into(),
+            after: "aria=Play;paused=true".into(),
+        };
+        let ok = run_ui_control(
+            &UiControlRequest {
+                app_id: "youtube".into(),
+                control_id: "play_pause".into(),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &ch,
+            || false,
+        );
+        assert!(ok.ok && ok.verified && !ok.blocked);
+        assert_ne!(ok.before_state, ok.after_state);
+
+        // Unknown control rejected.
+        let unk = run_ui_control(
+            &UiControlRequest {
+                app_id: "youtube".into(),
+                control_id: "does_not_exist".into(),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &ch,
+            || false,
+        );
+        assert!(!unk.ok && unk.blocked);
+
+        // Blocked control rejected.
+        let blk_ctrl = run_ui_control(
+            &UiControlRequest {
+                app_id: "youtube".into(),
+                control_id: "send_email".into(),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &ch,
+            || false,
+        );
+        assert!(!blk_ctrl.ok && blk_ctrl.blocked);
+
+        // Untrusted source blocked.
+        let untrusted = run_ui_control(
+            &UiControlRequest {
+                app_id: "youtube".into(),
+                control_id: "mute".into(),
+                input_source: "untrusted_browser_dom".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &ch,
+            || false,
+        );
+        assert!(!untrusted.ok && untrusted.blocked);
+
+        // Emergency stop halts immediately.
+        let stopped = run_ui_control(
+            &UiControlRequest {
+                app_id: "youtube".into(),
+                control_id: "mute".into(),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &ch,
+            || true,
+        );
+        assert!(!stopped.ok);
+
+        // Unchanged state returns honest verified=false.
+        let unchanged = MockCtrl {
+            before: "aria=Play;paused=true".into(),
+            after: "aria=Play;paused=true".into(),
+        };
+        let no_chg = run_ui_control(
+            &UiControlRequest {
+                app_id: "youtube".into(),
+                control_id: "play_pause".into(),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &unchanged,
+            || false,
+        );
+        assert!(!no_chg.ok && !no_chg.verified);
+
+        // State strings are bounded (<= 120 chars) and redacted.
+        let leaky = MockCtrl {
+            before: format!("key=sk-1234567890abcdef {}", "x".repeat(200)),
+            after: "aria=Muted".into(),
+        };
+        let red = run_ui_control(
+            &UiControlRequest {
+                app_id: "youtube".into(),
+                control_id: "mute".into(),
+                input_source: "user_typed".into(),
+                cdp_port: 9222,
+            },
+            &yt,
+            &leaky,
+            || false,
+        );
+        assert!(red.before_state.chars().count() <= MAX_UI_CONTROL_STATE_CHARS);
+        assert!(!red.before_state.contains("sk-1234567890abcdef"));
+    }
 }
 
 // =========================================================================
@@ -2588,6 +2717,7 @@ pub fn run_read_and_explain<C: ContentReaderChannel, F: Fn() -> bool>(
     }
 }
 
+
 /// Live CDP/UIA read-only extractor driven strictly by `app_maps.rs` semantic selectors.
 pub async fn execute_live_read_and_explain<F: Fn() -> bool>(
     req: &ReadAndExplainRequest,
@@ -2693,6 +2823,360 @@ pub async fn execute_live_read_and_explain<F: Fn() -> bool>(
         summary_model: None,
         summary_error: None,
         detail: "Read-only redacted snapshot captured (not persisted).".into(),
+    }
+}
+
+// =========================================================================
+// Universal Skill: `ui_control` (Mapped Semantic Controls, Zero Coordinates)
+// =========================================================================
+
+pub const MAX_UI_CONTROL_STATE_CHARS: usize = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiControlRequest {
+    pub app_id: String,
+    pub control_id: String,
+    #[serde(default = "default_user_typed")]
+    pub input_source: String,
+    #[serde(default = "default_cdp_port")]
+    pub cdp_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiControlReport {
+    pub ok: bool,
+    pub verified: bool,
+    pub blocked: bool,
+    pub app_id: String,
+    pub control_id: String,
+    pub before_state: String,
+    pub after_state: String,
+    pub detail: String,
+    pub steps: Vec<SkillStepTrace>,
+}
+
+fn sanitize_state_label(raw: &str) -> String {
+    let (redacted, _) = crate::learning_lab::redact_text(raw.trim());
+    redacted.chars().take(MAX_UI_CONTROL_STATE_CHARS).collect()
+}
+
+pub trait UiControlChannel {
+    fn read_state(&self, ctrl: &crate::app_maps::ControlLocator) -> Result<String, String>;
+    fn click_and_read_after(&self, ctrl: &crate::app_maps::ControlLocator) -> Result<String, String>;
+    fn poll_delay(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+pub fn run_ui_control<C: UiControlChannel, F: Fn() -> bool>(
+    req: &UiControlRequest,
+    profile: &AppProfile,
+    channel: &C,
+    is_stopped: F,
+) -> UiControlReport {
+    let mut steps = Vec::new();
+    let fail = |blocked: bool, detail: String, before: String, after: String, steps: Vec<SkillStepTrace>| UiControlReport {
+        ok: false,
+        verified: false,
+        blocked,
+        app_id: profile.id.clone(),
+        control_id: req.control_id.clone(),
+        before_state: sanitize_state_label(&before),
+        after_state: sanitize_state_label(&after),
+        detail,
+        steps,
+    };
+
+    if is_stopped() {
+        return fail(false, "Emergency stop is active.".into(), String::new(), String::new(), steps);
+    }
+    if !profile.supports(&AppCapability::UiControl) {
+        return fail(
+            false,
+            format!("Profile '{}' does not support ui_control.", profile.display_name),
+            String::new(),
+            String::new(),
+            steps,
+        );
+    }
+    let gw = evaluate_action(&ActionEvaluationRequest {
+        input_source: req.input_source.clone(),
+        user_task: format!("ui_control {} on {}", req.control_id, profile.id),
+        intended_operation: "ui_control".into(),
+        target_label: req.control_id.clone(),
+        target_object: profile.id.clone(),
+        explicit_fresh_approval: false,
+    });
+    if gw.decision == "block" {
+        return fail(true, gw.reason, String::new(), String::new(), steps);
+    }
+    let Some(amap) = crate::app_maps::resolve_app_map(&profile.id) else {
+        return fail(
+            false,
+            format!("No declarative AppMap found for '{}'.", profile.id),
+            String::new(),
+            String::new(),
+            steps,
+        );
+    };
+    if amap.is_blocked(&req.control_id) {
+        return fail(
+            true,
+            format!("Control '{}' is explicitly blocked for '{}'.", req.control_id, profile.display_name),
+            String::new(),
+            String::new(),
+            steps,
+        );
+    }
+    let Some((_module, ctrl)) = amap.resolve_control(&req.control_id) else {
+        return fail(
+            true,
+            format!("Control '{}' is not mapped in '{}' AppMap.", req.control_id, profile.display_name),
+            String::new(),
+            String::new(),
+            steps,
+        );
+    };
+
+    let t1 = Instant::now();
+    let before = match channel.read_state(ctrl) {
+        Ok(s) => sanitize_state_label(&s),
+        Err(e) => return fail(false, e, String::new(), String::new(), steps),
+    };
+    steps.push(SkillStepTrace {
+        step_number: 1,
+        step: "read_before_state".into(),
+        status: "succeeded".into(),
+        detail: before.clone(),
+        elapsed_ms: t1.elapsed().as_millis() as u64,
+    });
+
+    if is_stopped() {
+        return fail(false, "Emergency stop triggered before click.".into(), before, String::new(), steps);
+    }
+
+    let t2 = Instant::now();
+    let mut after = match channel.click_and_read_after(ctrl) {
+        Ok(s) => sanitize_state_label(&s),
+        Err(e) => return fail(false, e, before, String::new(), steps),
+    };
+    steps.push(SkillStepTrace {
+        step_number: 2,
+        step: "click_mapped_control".into(),
+        status: "succeeded".into(),
+        detail: format!("Clicked '{}' via semantic locator.", ctrl.id),
+        elapsed_ms: t2.elapsed().as_millis() as u64,
+    });
+
+    // Bounded postcondition poll (~1.2s max: 6 attempts x 200ms).
+    let t3 = Instant::now();
+    let mut verified = !after.is_empty() && after != before;
+    for attempt in 0..6 {
+        if verified {
+            break;
+        }
+        if attempt < 5 {
+            channel.poll_delay();
+        }
+        if let Ok(next) = channel.read_state(ctrl) {
+            after = sanitize_state_label(&next);
+            if !after.is_empty() && after != before {
+                verified = true;
+                break;
+            }
+        }
+    }
+    steps.push(SkillStepTrace {
+        step_number: 3,
+        step: "verify_state".into(),
+        status: if verified { "succeeded" } else { "failed" }.into(),
+        detail: if verified {
+            "Control state changed and verified.".into()
+        } else {
+            "Control state did not change within poll window.".into()
+        },
+        elapsed_ms: t3.elapsed().as_millis() as u64,
+    });
+
+    UiControlReport {
+        ok: verified,
+        verified,
+        blocked: false,
+        app_id: profile.id.clone(),
+        control_id: req.control_id.clone(),
+        before_state: before,
+        after_state: after,
+        detail: if verified {
+            "UI control executed and state change verified.".into()
+        } else {
+            "UI control clicked, but no state change was observed.".into()
+        },
+        steps,
+    }
+}
+
+/// Live async Chrome CDP executor for `ui_control` with JSON-serialized selectors,
+/// visibility/enabled guards, and bounded/redacted state readback.
+pub async fn execute_live_ui_control<F: Fn() -> bool>(
+    req: &UiControlRequest,
+    profile: &AppProfile,
+    is_stopped: F,
+) -> UiControlReport {
+    let mut steps = Vec::new();
+    let fail = |blocked: bool, detail: String, before: String, after: String, steps: Vec<SkillStepTrace>| UiControlReport {
+        ok: false,
+        verified: false,
+        blocked,
+        app_id: profile.id.clone(),
+        control_id: req.control_id.clone(),
+        before_state: sanitize_state_label(&before),
+        after_state: sanitize_state_label(&after),
+        detail,
+        steps,
+    };
+
+    if is_stopped() {
+        return fail(false, "Emergency stop is active.".into(), String::new(), String::new(), steps);
+    }
+    if !profile.supports(&AppCapability::UiControl) {
+        return fail(
+            false,
+            format!("Profile '{}' does not support ui_control.", profile.display_name),
+            String::new(),
+            String::new(),
+            steps,
+        );
+    }
+    let gw = evaluate_action(&ActionEvaluationRequest {
+        input_source: req.input_source.clone(),
+        user_task: format!("ui_control {} on {}", req.control_id, profile.id),
+        intended_operation: "ui_control".into(),
+        target_label: req.control_id.clone(),
+        target_object: profile.id.clone(),
+        explicit_fresh_approval: false,
+    });
+    if gw.decision == "block" {
+        return fail(true, gw.reason, String::new(), String::new(), steps);
+    }
+    let Some(amap) = crate::app_maps::resolve_app_map(&profile.id) else {
+        return fail(false, format!("No declarative AppMap found for '{}'.", profile.id), String::new(), String::new(), steps);
+    };
+    if amap.is_blocked(&req.control_id) {
+        return fail(true, format!("Control '{}' is explicitly blocked.", req.control_id), String::new(), String::new(), steps);
+    }
+    let Some((_module, ctrl)) = amap.resolve_control(&req.control_id) else {
+        return fail(true, format!("Control '{}' is not mapped in '{}' AppMap.", req.control_id, profile.display_name), String::new(), String::new(), steps);
+    };
+    if profile.channel != ChannelKind::BrowserCdp {
+        return fail(false, "Live ui_control currently supports BrowserCdp profiles.".into(), String::new(), String::new(), steps);
+    }
+
+    let tabs = match crate::cdp_client::list_tabs(req.cdp_port).await {
+        Ok(v) => v,
+        Err(e) => return fail(false, format!("Failed to list CDP tabs: {e}"), String::new(), String::new(), steps),
+    };
+    let hint = profile.cdp.as_ref().map(|c| c.tab_url_hint.as_str()).unwrap_or("");
+    let target = if !hint.is_empty() {
+        tabs.iter().find(|t| t.url.to_ascii_lowercase().contains(&hint.to_ascii_lowercase()))
+    } else {
+        tabs.first()
+    };
+    let Some(tab) = target else {
+        return fail(false, format!("No open {} tab found on CDP port {}.", profile.display_name, req.cdp_port), String::new(), String::new(), steps);
+    };
+
+    // Guardrail 1: JSON-serialize selectors (zero raw string interpolation) and require visible + enabled.
+    let sels_json = serde_json::to_string(&ctrl.selectors).unwrap_or_else(|_| "[]".into());
+    let read_js = format!(
+        "(() => {{ const sels = {sels_json}; for (const s of sels) {{ const el = document.querySelector(s); if (!el) continue; const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) continue; const v = document.querySelector('video'); const parts = ['aria=' + (el.getAttribute('aria-label') || ''), 'pressed=' + (el.getAttribute('aria-pressed') || ''), 'paused=' + (v ? String(v.paused) : ''), 'muted=' + (v ? String(v.muted) : ''), 'fs=' + String(Boolean(document.fullscreenElement))]; return parts.join(';'); }} return ''; }})()"
+    );
+    let click_js = format!(
+        "(() => {{ const sels = {sels_json}; for (const s of sels) {{ const el = document.querySelector(s); if (!el) continue; const r = el.getBoundingClientRect(); const vis = r.width > 0 && r.height > 0; const dis = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'; if (!vis || dis) continue; el.click(); return {{ clicked: true }}; }} return {{ clicked: false }}; }})()"
+    );
+
+    let t1 = Instant::now();
+    let before_raw = crate::cdp_client::cdp_eval_json(req.cdp_port, &tab.id, &read_js)
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .unwrap_or_default();
+    let before = sanitize_state_label(&before_raw);
+    if before.is_empty() {
+        return fail(false, format!("Mapped control '{}' was not visible in active tab.", ctrl.id), String::new(), String::new(), steps);
+    }
+    steps.push(SkillStepTrace {
+        step_number: 1,
+        step: "read_before_state".into(),
+        status: "succeeded".into(),
+        detail: before.clone(),
+        elapsed_ms: t1.elapsed().as_millis() as u64,
+    });
+
+    if is_stopped() {
+        return fail(false, "Emergency stop triggered before click.".into(), before, String::new(), steps);
+    }
+
+    let t2 = Instant::now();
+    let clicked = crate::cdp_client::cdp_eval_json(req.cdp_port, &tab.id, &click_js)
+        .await
+        .ok()
+        .and_then(|v| v.get("clicked").and_then(|x| x.as_bool()))
+        .unwrap_or(false);
+    if !clicked {
+        return fail(false, format!("Control '{}' not visible or disabled.", ctrl.id), before, String::new(), steps);
+    }
+    steps.push(SkillStepTrace {
+        step_number: 2,
+        step: "click_mapped_control".into(),
+        status: "succeeded".into(),
+        detail: format!("Clicked '{}' via semantic selector.", ctrl.id),
+        elapsed_ms: t2.elapsed().as_millis() as u64,
+    });
+
+    let t3 = Instant::now();
+    let mut after = String::new();
+    let mut verified = false;
+    for attempt in 0..6 {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        if let Ok(v) = crate::cdp_client::cdp_eval_json(req.cdp_port, &tab.id, &read_js).await {
+            if let Some(s) = v.as_str() {
+                after = sanitize_state_label(s);
+                if !after.is_empty() && after != before {
+                    verified = true;
+                    break;
+                }
+            }
+        }
+        if attempt == 5 {
+            break;
+        }
+    }
+    steps.push(SkillStepTrace {
+        step_number: 3,
+        step: "verify_state".into(),
+        status: if verified { "succeeded" } else { "failed" }.into(),
+        detail: if verified {
+            "Control state changed and verified.".into()
+        } else {
+            "Control state did not change within poll window.".into()
+        },
+        elapsed_ms: t3.elapsed().as_millis() as u64,
+    });
+
+    UiControlReport {
+        ok: verified,
+        verified,
+        blocked: false,
+        app_id: profile.id.clone(),
+        control_id: req.control_id.clone(),
+        before_state: before,
+        after_state: after,
+        detail: if verified {
+            "UI control executed and state change verified via CDP.".into()
+        } else {
+            "UI control clicked, but no state change was observed.".into()
+        },
+        steps,
     }
 }
 

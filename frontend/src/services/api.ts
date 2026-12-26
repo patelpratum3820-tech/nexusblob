@@ -1753,7 +1753,7 @@ export const api = {
         display_name: string;
         aliases: string[];
         channel: 'uia_desktop' | 'browser_cdp';
-        capabilities: Array<'search_and_select' | 'tab_management' | 'url_navigation' | 'text_entry' | 'read_and_explain'>;
+        capabilities: Array<'search_and_select' | 'tab_management' | 'url_navigation' | 'text_entry' | 'read_and_explain' | 'ui_control'>;
       }>;
     }> =>
       safeFetch(`${API_BASE}/skills/profiles`, undefined, { profiles: [] }),
@@ -1774,6 +1774,17 @@ export const api = {
     readAndExplain: async (payload: { app_id: string; question?: string; cdp_port?: number }) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/skills/read-and-explain`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data?.blocked === undefined) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    uiControl: async (payload: { app_id: string; control_id: string; cdp_port?: number }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/ui-control`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ ...payload, input_source: 'user_typed' }),

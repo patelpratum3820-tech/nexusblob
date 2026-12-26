@@ -88,6 +88,7 @@
   "safe_actions": [
     { "skill": "url_navigation", "verify": "cdp_tab_url_matches_target" },
     { "skill": "search_and_select", "verify": "cdp_url_contains_watch_v" },
+    { "skill": "ui_control", "verify": "cdp_aria_or_media_state_changed" },
     { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
   ],
   "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]

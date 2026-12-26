@@ -85,6 +85,32 @@ impl AppMap {
             .any(|a| a.skill.eq_ignore_ascii_case(skill_id))
     }
 
+    pub fn is_blocked(&self, action_or_control: &str) -> bool {
+        let needle = action_or_control.trim();
+        self.blocked_actions
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(needle))
+    }
+
+    /// Resolve an explicitly mapped control by ID. Rejects unknown IDs and anything
+    /// listed in `blocked_actions` (zero blind coordinates).
+    pub fn resolve_control(&self, control_id: &str) -> Option<(&AppModule, &ControlLocator)> {
+        let needle = control_id.trim();
+        if needle.is_empty() || self.is_blocked(needle) {
+            return None;
+        }
+        for module in &self.modules {
+            if let Some(ctrl) = module
+                .controls
+                .iter()
+                .find(|c| c.id.eq_ignore_ascii_case(needle))
+            {
+                return Some((module, ctrl));
+            }
+        }
+        None
+    }
+
     pub fn compact_hint(&self) -> String {
         let mods: Vec<&str> = self.modules.iter().map(|m| m.id.as_str()).collect();
         let blocked: Vec<&str> = self.blocked_actions.iter().map(|b| b.as_str()).collect();
@@ -187,5 +213,12 @@ mod tests {
             .selectors;
         assert!(gmail_body[0].contains("role=\"listitem\""));
         assert!(gmail_body.last().unwrap().contains("a3s"));
+
+        // Verify resolve_control finds mapped controls and rejects unknown/blocked ones.
+        let yt = resolve_app_map("youtube").unwrap();
+        assert!(yt.resolve_control("play_pause").is_some());
+        assert!(yt.resolve_control("mute").is_some());
+        assert!(yt.resolve_control("nonexistent_btn").is_none());
+        assert!(yt.resolve_control("send_email").is_none());
     }
 }

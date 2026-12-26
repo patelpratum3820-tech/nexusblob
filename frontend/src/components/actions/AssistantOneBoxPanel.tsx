@@ -24,6 +24,7 @@ interface ProposalResponse {
       action?: 'list' | 'open' | 'switch' | 'close';
       text?: string;
       question?: string;
+      control_id?: string;
       new_tab?: boolean;
       clear_first?: boolean;
     };
@@ -95,6 +96,11 @@ export const AssistantOneBoxPanel: React.FC = () => {
         res = await api.universalSkills.readAndExplain({
           app_id: p.app_id,
           question: p.args.question || goal,
+        });
+      } else if (p.skill_id === 'ui_control') {
+        res = await api.universalSkills.uiControl({
+          app_id: p.app_id,
+          control_id: p.args.control_id || '',
         });
       } else {
         throw new Error(`Unsupported proposed skill: ${p.skill_id}`);
@@ -227,6 +233,11 @@ export const AssistantOneBoxPanel: React.FC = () => {
               </span>
             )}
           </div>
+          {execResult.before_state !== undefined && execResult.after_state !== undefined && (
+            <div className="text-[10px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+              {String(execResult.before_state)} → {String(execResult.after_state)}
+            </div>
+          )}
           {execResult.summary && (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-slate-800 whitespace-pre-wrap">
               {String(execResult.summary)}

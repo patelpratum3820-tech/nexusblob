@@ -177,6 +177,8 @@ pub struct SkillProposalArgs {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_id: Option<String>,
     #[serde(default)]
     pub new_tab: bool,
     #[serde(default)]
@@ -217,6 +219,8 @@ struct RawModelSkillProposal {
     #[serde(default)]
     question: String,
     #[serde(default)]
+    control_id: String,
+    #[serde(default)]
     new_tab: Option<bool>,
 }
 
@@ -230,6 +234,7 @@ fn refuse_proposal(app_id: &str, reason_code: &str, summary: String) -> SkillPro
             action: None,
             text: None,
             question: None,
+            control_id: None,
             new_tab: false,
             clear_first: false,
         },
@@ -268,6 +273,7 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
         "tab_management" | "manage_tab" => "tab_management",
         "text_entry" | "type_text" => "text_entry",
         "read_and_explain" | "read_content" | "summarize" => "read_and_explain",
+        "ui_control" | "click_control" => "ui_control",
         "refuse" | "unsupported" => {
             return Ok(refuse_proposal(
                 parsed.app_id.trim(),
@@ -300,6 +306,7 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
         "tab_management" => crate::app_profiles::AppCapability::TabManagement,
         "text_entry" => crate::app_profiles::AppCapability::TextEntry,
         "read_and_explain" => crate::app_profiles::AppCapability::ReadAndExplain,
+        "ui_control" => crate::app_profiles::AppCapability::UiControl,
         _ => unreachable!(),
     };
     if !profile.supports(&required_cap) {
@@ -393,6 +400,38 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
         None
     };
 
+    let control_id_val = if skill_norm == "ui_control" {
+        let cid = if !parsed.control_id.trim().is_empty() {
+            parsed.control_id.trim()
+        } else {
+            parsed.query.trim()
+        };
+        let Some(amap) = crate::app_maps::resolve_app_map(&profile.id) else {
+            return Ok(refuse_proposal(
+                &profile.id,
+                "missing_app_map",
+                format!("No declarative AppMap found for '{}'.", profile.display_name),
+            ));
+        };
+        if amap.is_blocked(cid) {
+            return Ok(refuse_proposal(
+                &profile.id,
+                "blocked_action",
+                format!("Control '{cid}' is explicitly blocked for '{}'.", profile.display_name),
+            ));
+        }
+        if amap.resolve_control(cid).is_none() {
+            return Ok(refuse_proposal(
+                &profile.id,
+                "unknown_control",
+                format!("Control '{cid}' is not mapped in '{}' AppMap.", profile.display_name),
+            ));
+        }
+        Some(cid.to_string())
+    } else {
+        None
+    };
+
     let raw_summary = match skill_norm {
         "search_and_select" => format!("Search '{}' in {}", q_val.as_deref().unwrap_or(""), profile.display_name),
         "url_navigation" => format!("Open {} in {}", u_val.as_deref().unwrap_or(""), profile.display_name),
@@ -411,6 +450,11 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
             "Read & explain {} (read-only, not saved)",
             profile.display_name
         ),
+        "ui_control" => format!(
+            "Click mapped control '{}' in {}",
+            control_id_val.as_deref().unwrap_or(""),
+            profile.display_name
+        ),
         _ => String::new(),
     };
     let (redacted_summary, _) = crate::learning_lab::redact_text(&raw_summary);
@@ -424,6 +468,7 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
             action: act_val,
             text: t_val,
             question: question_val,
+            control_id: control_id_val,
             new_tab: parsed.new_tab.unwrap_or(true),
             clear_first: false,
         },
@@ -803,6 +848,25 @@ mod tests {
         .unwrap();
         assert!(p_bad_read.refused);
         assert_eq!(p_bad_read.reason_code.as_deref(), Some("unsupported_capability"));
+
+        // 12. Valid ui_control on YouTube player control.
+        let p_ui = parse_skill_proposal_json(
+            r#"{"skill_id":"ui_control","app":"youtube","control_id":"play_pause"}"#,
+            "pause the youtube video",
+        )
+        .unwrap();
+        assert!(!p_ui.refused);
+        assert_eq!(p_ui.skill_id, "ui_control");
+        assert_eq!(p_ui.args.control_id.as_deref(), Some("play_pause"));
+
+        // 13. Unmapped / blocked control refused at proposal time.
+        let p_ui_bad = parse_skill_proposal_json(
+            r#"{"skill_id":"ui_control","app":"youtube","control_id":"unknown_btn"}"#,
+            "click unknown button on youtube",
+        )
+        .unwrap();
+        assert!(p_ui_bad.refused);
+        assert_eq!(p_ui_bad.reason_code.as_deref(), Some("unknown_control"));
     }
 
     #[test]
