@@ -566,9 +566,37 @@ pub async fn cdp_eval_json(port: u16, target_id: &str, expression: &str) -> Resu
         .unwrap_or(Value::Null))
 }
 
+/// Strip common natural-language boilerplate around a tab keyword so queries like
+/// `"switch to the github tab in chrome"` resolve cleanly to `"github"`.
+/// Returns an empty string if nothing meaningful remains (preventing fuzzy wrong-tab matches).
+fn normalize_tab_query(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for phrase in [
+        "in google chrome",
+        "in microsoft edge",
+        "in chrome",
+        "in edge",
+        "on chrome",
+        "on edge",
+        "switch to",
+        "go to",
+        "close",
+        "activate",
+        "focus",
+        "select",
+    ] {
+        s = s.replace(phrase, " ");
+    }
+    let kept: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .filter(|tok| !tok.is_empty() && !matches!(*tok, "the" | "a" | "an" | "my" | "tab" | "tabs" | "page"))
+        .collect();
+    kept.join(" ")
+}
+
 /// Match a browser tab by 1-based index (e.g. `"2"`) or title/URL substring.
 pub fn find_tab_by_query(tabs: &[CdpTabInfo], query: &str) -> Option<CdpTabInfo> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = normalize_tab_query(query);
     if q.is_empty() {
         return None;
     }
@@ -636,6 +664,9 @@ mod tests {
         ];
         assert_eq!(find_tab_by_query(&tabs, "2").unwrap().id, "t2");
         assert_eq!(find_tab_by_query(&tabs, "calendar").unwrap().id, "t1");
+        assert_eq!(find_tab_by_query(&tabs, "switch to the youtube tab in chrome").unwrap().id, "t2");
+        assert_eq!(find_tab_by_query(&tabs, "close the calendar tab in edge").unwrap().id, "t1");
+        assert!(find_tab_by_query(&tabs, "close the tab in chrome").is_none());
         assert!(find_tab_by_query(&tabs, "nonexistent").is_none());
     }
 

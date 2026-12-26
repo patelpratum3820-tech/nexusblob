@@ -2170,18 +2170,18 @@ pub fn run_text_entry<C: TextEntryChannel, F: Fn() -> bool>(
         elapsed_ms: t3.elapsed().as_millis() as u64,
     });
 
-    // Bounded UIA postcondition poll (~1.5s max: 6 attempts x 250ms).
+    // Bounded UIA postcondition poll (~3.0s max: 12 attempts x 250ms).
     let t4 = Instant::now();
     let needle = clean_text.trim();
     let mut verified = false;
-    for attempt in 0..6 {
+    for attempt in 0..12 {
         if let Some(val) = channel.read_edit_value() {
             if val.contains(needle) {
                 verified = true;
                 break;
             }
         }
-        if attempt < 5 {
+        if attempt < 11 {
             channel.poll_delay();
         }
     }

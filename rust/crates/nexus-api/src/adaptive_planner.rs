@@ -299,6 +299,16 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
         _ => None,
     };
     let t_val = if skill_norm == "text_entry" {
+        // Proposal-time secret guard on the ORIGINAL goal so secrets are refused even
+        // if the model strips, rewrites, or shortens `parsed.text`.
+        let (_goal_red, goal_rc) = crate::learning_lab::redact_text(goal);
+        if goal_rc > 0 {
+            return Ok(refuse_proposal(
+                &profile.id,
+                "secret_blocked",
+                "Blocked: text entry request resembles a secret or credential.".into(),
+            ));
+        }
         let candidate = if !parsed.text.trim().is_empty() {
             parsed.text.trim()
         } else {
@@ -693,5 +703,14 @@ mod tests {
             "list files"
         )
         .is_err());
+
+        // 9. Secret in original goal is refused at proposal time even if model omits it from `text`.
+        let p_sec = parse_skill_proposal_json(
+            r#"{"skill_id":"text_entry","app":"notepad","text":"my key"}"#,
+            "type my key sk-1234567890abcdef in notepad",
+        )
+        .unwrap();
+        assert!(p_sec.refused);
+        assert_eq!(p_sec.reason_code.as_deref(), Some("secret_blocked"));
     }
 }

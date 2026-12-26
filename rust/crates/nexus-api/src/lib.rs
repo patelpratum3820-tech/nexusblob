@@ -5213,6 +5213,7 @@ async fn planner_propose_skill_handler(
         "Valid skill_id: search_and_select, url_navigation, tab_management, text_entry, refuse.\n",
         "Valid app_id: youtube, settings, spotify, chrome, edge, notepad.\n",
         "For tab_management, action is one of: list, open, switch, close.\n",
+        "For tab_management switch/close, set query to ONLY the short tab keyword or 1-based index (e.g. \"github\" or \"2\").\n",
         "For unsupported or destructive requests (delete_file, send_email, send_message, edit_file), return skill_id \"refuse\"."
     );
     let sys = rag_planner::build_planning_system_prompt(base_sys, &bundle);
