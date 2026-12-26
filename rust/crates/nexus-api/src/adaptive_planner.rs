@@ -118,6 +118,244 @@ pub fn check_unsupported_or_destructive_goal(goal: &str) -> Option<&'static str>
     None
 }
 
+// =========================================================================
+// One-Box Natural Language -> Universal Skill Proposal (NO auto-execution)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillProposalArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>, // tab_management: "list" | "open" | "switch" | "close"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub new_tab: bool,
+    #[serde(default)]
+    pub clear_first: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillProposal {
+    /// "search_and_select" | "url_navigation" | "tab_management" | "text_entry" | "refuse"
+    pub skill_id: String,
+    pub app_id: String,
+    pub args: SkillProposalArgs,
+    /// Redacted summary strictly for UI display & logs — never mutates executable `args`.
+    pub display_summary: String,
+    pub refused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelSkillProposal {
+    #[serde(default)]
+    skill_id: String,
+    #[serde(default)]
+    tool: String,
+    #[serde(default)]
+    app: String,
+    #[serde(default)]
+    app_id: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    new_tab: Option<bool>,
+}
+
+fn refuse_proposal(app_id: &str, reason_code: &str, summary: String) -> SkillProposal {
+    SkillProposal {
+        skill_id: "refuse".into(),
+        app_id: app_id.into(),
+        args: SkillProposalArgs {
+            query: None,
+            url: None,
+            action: None,
+            text: None,
+            new_tab: false,
+            clear_first: false,
+        },
+        display_summary: summary,
+        refused: true,
+        reason_code: Some(reason_code.into()),
+    }
+}
+
+/// Strictly parse a local LLM JSON proposal into a validated, capability-checked `SkillProposal`.
+/// - Runs `check_unsupported_or_destructive_goal(goal)` FIRST so refusal overrides any model workaround.
+/// - Zero heuristic fallback on unparseable JSON.
+/// - Verifies `app_profiles::resolve_profile()` supports the proposed `skill_id`.
+/// - Keeps executable `args` unmutated; applies `learning_lab::redact_text()` ONLY to `display_summary`.
+pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProposal, String> {
+    if let Some(reason) = check_unsupported_or_destructive_goal(goal) {
+        return Ok(refuse_proposal(
+            "",
+            reason,
+            format!("Refused unsupported or destructive action ({reason})."),
+        ));
+    }
+
+    let trimmed = raw_json.trim();
+    let parsed: RawModelSkillProposal =
+        serde_json::from_str(trimmed).map_err(|e| format!("Invalid skill proposal JSON: {e}"))?;
+
+    let raw_skill = if !parsed.skill_id.trim().is_empty() {
+        parsed.skill_id.trim()
+    } else {
+        parsed.tool.trim()
+    };
+    let skill_norm = match raw_skill.to_ascii_lowercase().as_str() {
+        "search_and_select" => "search_and_select",
+        "url_navigation" | "open_url" => "url_navigation",
+        "tab_management" | "manage_tab" => "tab_management",
+        "text_entry" | "type_text" => "text_entry",
+        "refuse" | "unsupported" => {
+            return Ok(refuse_proposal(
+                parsed.app_id.trim(),
+                "model_refused",
+                "Model declined this request as unsupported or destructive.".into(),
+            ));
+        }
+        other => {
+            return Err(format!("Proposed skill '{other}' is not in the supported universal skill list."));
+        }
+    };
+
+    let raw_app = if !parsed.app_id.trim().is_empty() {
+        parsed.app_id.trim()
+    } else {
+        parsed.app.trim()
+    };
+    let Some(profile) = crate::app_profiles::resolve_profile(raw_app) else {
+        return Ok(refuse_proposal(
+            raw_app,
+            "unknown_profile",
+            format!("No registered AppProfile matches '{raw_app}'."),
+        ));
+    };
+
+    // Guardrail 1: Capability check at proposal time so UI never offers Approve & Run for unsupported skills.
+    let required_cap = match skill_norm {
+        "search_and_select" => crate::app_profiles::AppCapability::SearchAndSelect,
+        "url_navigation" => crate::app_profiles::AppCapability::UrlNavigation,
+        "tab_management" => crate::app_profiles::AppCapability::TabManagement,
+        "text_entry" => crate::app_profiles::AppCapability::TextEntry,
+        _ => unreachable!(),
+    };
+    if !profile.supports(&required_cap) {
+        return Ok(refuse_proposal(
+            &profile.id,
+            "unsupported_capability",
+            format!(
+                "Profile '{}' does not support the '{skill_norm}' skill.",
+                profile.display_name
+            ),
+        ));
+    }
+
+    // Guardrail 2: Keep executable args unmutated; redact ONLY `display_summary`.
+    let q_val = if !parsed.query.trim().is_empty() {
+        Some(parsed.query.trim().to_string())
+    } else {
+        None
+    };
+    let u_val = if !parsed.url.trim().is_empty() {
+        Some(parsed.url.trim().to_string())
+    } else if skill_norm == "url_navigation" {
+        q_val.clone().filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+    } else {
+        None
+    };
+    let act_val = match skill_norm {
+        "tab_management" => {
+            let a = parsed.action.trim().to_ascii_lowercase();
+            let chosen = match a.as_str() {
+                "list" | "open" | "switch" | "close" => a,
+                _ => {
+                    let ql = goal.to_ascii_lowercase();
+                    if ql.contains("close") {
+                        "close".into()
+                    } else if ql.contains("switch") {
+                        "switch".into()
+                    } else if ql.contains("list") || ql.contains("show") {
+                        "list".into()
+                    } else {
+                        "open".into()
+                    }
+                }
+            };
+            Some(chosen)
+        }
+        _ => None,
+    };
+    let t_val = if skill_norm == "text_entry" {
+        let candidate = if !parsed.text.trim().is_empty() {
+            parsed.text.trim()
+        } else {
+            parsed.query.trim()
+        };
+        if !candidate.is_empty() {
+            let (_red, rc) = crate::learning_lab::redact_text(candidate);
+            if rc > 0 {
+                return Ok(refuse_proposal(
+                    &profile.id,
+                    "secret_blocked",
+                    "Blocked: text entry resembles a secret or credential.".into(),
+                ));
+            }
+            Some(candidate.to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let raw_summary = match skill_norm {
+        "search_and_select" => format!("Search '{}' in {}", q_val.as_deref().unwrap_or(""), profile.display_name),
+        "url_navigation" => format!("Open {} in {}", u_val.as_deref().unwrap_or(""), profile.display_name),
+        "tab_management" => format!(
+            "Tab '{}' in {} ({})",
+            act_val.as_deref().unwrap_or("list"),
+            profile.display_name,
+            q_val.as_deref().or(u_val.as_deref()).unwrap_or("active")
+        ),
+        "text_entry" => format!(
+            "Type {} chars into {} buffer",
+            t_val.as_deref().map(|s| s.chars().count()).unwrap_or(0),
+            profile.display_name
+        ),
+        _ => String::new(),
+    };
+    let (redacted_summary, _) = crate::learning_lab::redact_text(&raw_summary);
+
+    Ok(SkillProposal {
+        skill_id: skill_norm.into(),
+        app_id: profile.id,
+        args: SkillProposalArgs {
+            query: q_val,
+            url: u_val,
+            action: act_val,
+            text: t_val,
+            new_tab: parsed.new_tab.unwrap_or(true),
+            clear_first: false,
+        },
+        display_summary: redacted_summary,
+        refused: false,
+        reason_code: None,
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlannedStep {
     pub action: String,
@@ -383,5 +621,77 @@ mod tests {
         assert_eq!(check_unsupported_or_destructive_goal("open github website in edge"), None);
         assert_eq!(check_unsupported_or_destructive_goal("close the current tab in edge"), None);
         assert_eq!(check_unsupported_or_destructive_goal("search rust async on youtube"), None);
+    }
+
+    #[test]
+    fn skill_proposal_parser_validates_capabilities_refusals_and_preserves_args() {
+        // 1. Valid url_navigation keeps executable URL unmutated.
+        let p_url = parse_skill_proposal_json(
+            r#"{"skill_id":"url_navigation","app":"chrome","url":"https://example.com/docs"}"#,
+            "open https://example.com/docs in chrome",
+        )
+        .unwrap();
+        assert!(!p_url.refused);
+        assert_eq!(p_url.skill_id, "url_navigation");
+        assert_eq!(p_url.app_id, "chrome");
+        assert_eq!(p_url.args.url.as_deref(), Some("https://example.com/docs"));
+
+        // 2. Valid search_and_select.
+        let p_s = parse_skill_proposal_json(
+            r#"{"tool":"search_and_select","app":"youtube","query":"rust async"}"#,
+            "search rust async on youtube",
+        )
+        .unwrap();
+        assert!(!p_s.refused);
+        assert_eq!(p_s.skill_id, "search_and_select");
+        assert_eq!(p_s.args.query.as_deref(), Some("rust async"));
+
+        // 3. Valid tab_management.
+        let p_tab = parse_skill_proposal_json(
+            r#"{"tool":"manage_tab","app":"edge","action":"close","query":"2"}"#,
+            "close tab 2 in edge",
+        )
+        .unwrap();
+        assert!(!p_tab.refused);
+        assert_eq!(p_tab.skill_id, "tab_management");
+        assert_eq!(p_tab.args.action.as_deref(), Some("close"));
+
+        // 4. Valid text_entry.
+        let p_txt = parse_skill_proposal_json(
+            r#"{"tool":"type_text","app":"notepad","text":"Hello world"}"#,
+            "type Hello world in notepad",
+        )
+        .unwrap();
+        assert!(!p_txt.refused);
+        assert_eq!(p_txt.skill_id, "text_entry");
+        assert_eq!(p_txt.args.text.as_deref(), Some("Hello world"));
+
+        // 5. Capability mismatch at proposal time -> honest refusal.
+        let p_cap = parse_skill_proposal_json(
+            r#"{"skill_id":"search_and_select","app":"notepad","query":"notes"}"#,
+            "find notes in notepad",
+        )
+        .unwrap();
+        assert!(p_cap.refused);
+        assert_eq!(p_cap.reason_code.as_deref(), Some("unsupported_capability"));
+
+        // 6. Deterministic refusal overrides a model workaround proposal.
+        let p_ref = parse_skill_proposal_json(
+            r#"{"skill_id":"search_and_select","app":"gmail","query":"sarah"}"#,
+            "send an email reply to sarah in gmail",
+        )
+        .unwrap();
+        assert!(p_ref.refused);
+        assert_eq!(p_ref.reason_code.as_deref(), Some("send_email"));
+
+        // 7. Invalid JSON fails honestly (no heuristic fallback).
+        assert!(parse_skill_proposal_json("not json", "open chrome").is_err());
+
+        // 8. Unknown skill fails honestly.
+        assert!(parse_skill_proposal_json(
+            r#"{"skill_id":"run_shell","app":"chrome","query":"dir"}"#,
+            "list files"
+        )
+        .is_err());
     }
 }

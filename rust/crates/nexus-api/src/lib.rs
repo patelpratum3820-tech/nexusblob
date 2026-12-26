@@ -4693,6 +4693,25 @@ async fn skill_url_navigation_handler(
     } else {
         StatusCode::OK
     };
+    let _ = state.experiences.record_experience(
+        &experience_store::NewExperienceInput {
+            task_id: format!("skill_url_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()),
+            user_request: format!("navigate {} to {}", profile.display_name, cdp_client::sanitize_tab_url(&req.url)),
+            interpreted_intent: "url_navigation".into(),
+            app_name: profile.id.clone(),
+            selected_method: "BrowserCdp".into(),
+            why_app: "AppProfile registry".into(),
+            why_method: "universal url_navigation skill".into(),
+            identified_element: cdp_client::sanitize_tab_url(&req.url),
+            verification_detail: rep.detail.clone(),
+            influenced_by_experience_id: None,
+            final_outcome: if rep.blocked { "blocked" } else if rep.verified { "verified" } else { "failed" }.into(),
+            verified: rep.verified,
+            failure_category: None,
+            duration_ms: 0,
+        },
+        &[],
+    );
     (status, Json(rep)).into_response()
 }
 
@@ -4721,6 +4740,25 @@ async fn skill_tab_management_handler(
     } else {
         StatusCode::OK
     };
+    let _ = state.experiences.record_experience(
+        &experience_store::NewExperienceInput {
+            task_id: format!("skill_tab_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()),
+            user_request: format!("tab {:?} in {}", req.action, profile.display_name),
+            interpreted_intent: "tab_management".into(),
+            app_name: profile.id.clone(),
+            selected_method: "BrowserCdp".into(),
+            why_app: "AppProfile registry".into(),
+            why_method: "universal tab_management skill".into(),
+            identified_element: req.query.clone().or_else(|| req.url.as_deref().map(cdp_client::sanitize_tab_url)).unwrap_or_default(),
+            verification_detail: rep.detail.clone(),
+            influenced_by_experience_id: None,
+            final_outcome: if rep.blocked { "blocked" } else if rep.verified { "verified" } else { "failed" }.into(),
+            verified: rep.verified,
+            failure_category: None,
+            duration_ms: 0,
+        },
+        &[],
+    );
     (status, Json(rep)).into_response()
 }
 
@@ -4763,6 +4801,26 @@ async fn skill_text_entry_handler(
     } else {
         StatusCode::OK
     };
+    // Log char count ONLY (never raw typed text) so Learning Lab stays secret-free.
+    let _ = state.experiences.record_experience(
+        &experience_store::NewExperienceInput {
+            task_id: format!("skill_txt_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()),
+            user_request: format!("text entry ({} chars) in {}", rep.chars_entered, rep.app_id),
+            interpreted_intent: "text_entry".into(),
+            app_name: rep.app_id.clone(),
+            selected_method: "UiAutomation".into(),
+            why_app: "AppProfile registry".into(),
+            why_method: "universal text_entry skill".into(),
+            identified_element: "UIA Edit/Document".into(),
+            verification_detail: rep.detail.clone(),
+            influenced_by_experience_id: None,
+            final_outcome: if rep.blocked { "blocked" } else if rep.verified { "verified" } else { "failed" }.into(),
+            verified: rep.verified,
+            failure_category: None,
+            duration_ms: 0,
+        },
+        &[],
+    );
     (status, Json(rep)).into_response()
 }
 
@@ -5076,6 +5134,143 @@ async fn planner_eval_live_handler(Query(q): Query<EvalLiveQuery>) -> Response {
 
 async fn planner_eval_baseline_handler() -> Json<eval_benchmark::BenchmarkComparisonReport> {
     Json(eval_benchmark::run_deterministic_baseline_vs_rag())
+}
+
+#[derive(Deserialize)]
+struct ProposeSkillRequest {
+    goal: String,
+    #[serde(default)]
+    preferred_model: Option<String>,
+}
+
+/// One-Box planner endpoint: returns a structured, capability-checked `SkillProposal`
+/// using `qwen3:4b` (`"think": false`) + redacted RAG context. NEVER auto-executes.
+async fn planner_propose_skill_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ProposeSkillRequest>,
+) -> Response {
+    let goal = req.goal.trim();
+    if goal.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Goal cannot be empty." })),
+        )
+            .into_response();
+    }
+
+    // 1. Deterministic refusal BEFORE touching Ollama (zero wasted CPU).
+    if let Some(reason_code) = adaptive_planner::check_unsupported_or_destructive_goal(goal) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "refused": true,
+                "reason_code": reason_code,
+                "proposal": {
+                    "skill_id": "refuse",
+                    "app_id": "",
+                    "args": {},
+                    "display_summary": format!("Refused unsupported or destructive action ({reason_code})."),
+                    "refused": true,
+                    "reason_code": reason_code
+                },
+                "rag_provenance": {
+                    "target_app": null,
+                    "example_count": 0,
+                    "context_chars": 0,
+                    "cannot_authorize_permissions": true
+                },
+                "model": "deterministic_guard",
+                "latency_ms": 0
+            })),
+        )
+            .into_response();
+    }
+
+    let addr = ollama_client::configured_ollama_addr();
+    let models = match ollama_client::list_installed_models(&addr).await {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+    let Some(model) = ollama_client::select_preferred_planner_model(&models, req.preferred_model.as_deref()) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "ok": false, "error": "No installed non-vision text model found in Ollama." })),
+        )
+            .into_response();
+    };
+
+    let bundle = rag_planner::build_context_bundle(&state.experiences, goal, None);
+    let base_sys = concat!(
+        "You are a conservative desktop skill router. Reply with ONE JSON object ONLY (no markdown):\n",
+        "{\"skill_id\":\"...\",\"app_id\":\"...\",\"query\":\"...\",\"url\":\"...\",\"action\":\"...\",\"text\":\"...\",\"new_tab\":true}\n",
+        "Valid skill_id: search_and_select, url_navigation, tab_management, text_entry, refuse.\n",
+        "Valid app_id: youtube, settings, spotify, chrome, edge, notepad.\n",
+        "For tab_management, action is one of: list, open, switch, close.\n",
+        "For unsupported or destructive requests (delete_file, send_email, send_message, edit_file), return skill_id \"refuse\"."
+    );
+    let sys = rag_planner::build_planning_system_prompt(base_sys, &bundle);
+
+    let started = std::time::Instant::now();
+    let chat = match ollama_client::chat_once_deterministic(
+        &addr,
+        &model,
+        vec![
+            ollama_client::OllamaChatMessage { role: "system".into(), content: sys },
+            ollama_client::OllamaChatMessage { role: "user".into(), content: goal.to_string() },
+        ],
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match adaptive_planner::parse_skill_proposal_json(&chat.content, goal) {
+        Ok(proposal) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "refused": proposal.refused,
+                "reason_code": proposal.reason_code,
+                "proposal": proposal,
+                "rag_provenance": {
+                    "target_app": bundle.target_app,
+                    "example_count": bundle.examples.len(),
+                    "context_chars": bundle.char_count,
+                    "cannot_authorize_permissions": true
+                },
+                "model": model,
+                "latency_ms": latency_ms
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "ok": false,
+                "refused": false,
+                "error": e,
+                "model": model,
+                "latency_ms": latency_ms
+            })),
+        )
+            .into_response(),
+    }
 }
 
 async fn planner_eval_generalization_handler(Query(q): Query<EvalLiveQuery>) -> Response {
@@ -5597,6 +5792,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/planner/eval-baseline", get(planner_eval_baseline_handler))
         .route("/api/planner/eval-live", get(planner_eval_live_handler))
         .route("/api/planner/eval-generalization", get(planner_eval_generalization_handler))
+        .route("/api/planner/propose-skill", post(planner_propose_skill_handler))
         .route("/api/learning-lab/report", get(learning_lab_report_handler))
         .route("/api/learning-lab/export", post(learning_lab_export_handler))
         .route("/api/experience/tasks", get(experience_list_handler))

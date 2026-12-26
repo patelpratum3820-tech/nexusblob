@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Eye, FolderOpen, Globe, Monitor, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Terminal, Trash2, Zap } from 'lucide-react';
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
+import { AssistantOneBoxPanel } from './AssistantOneBoxPanel';
 import { ComputerControlCard } from './ComputerControlCard';
 import { ExperienceLearningPanel } from './ExperienceLearningPanel';
 import { LearningLabPanel } from './LearningLabPanel';
@@ -227,6 +228,9 @@ export const ActionLogView: React.FC = () => {
 
         {/* Live Win32 Mouse & Keyboard Control (Rust SendInput) */}
         <ComputerControlCard />
+
+        {/* One-Box Natural Language -> Skill Proposal -> Explicit Approval */}
+        <AssistantOneBoxPanel />
 
         {/* Universal Skill Runner & Local Learning Lab */}
         <UniversalSkillRunnerPanel />

@@ -1808,6 +1808,17 @@ export const api = {
       if (!res.ok && !data?.steps) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
       return data;
     },
+    propose: async (goal: string, preferredModel?: string) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/planner/propose-skill`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
   },
   learningLab: {
     report: async (): Promise<{
