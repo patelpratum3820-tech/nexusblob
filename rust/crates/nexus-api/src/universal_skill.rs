@@ -993,6 +993,9 @@ pub async fn execute_live_cdp_search_and_select(
 
     // Step 3: inspect_results
     let mut top_candidate: Option<UiElement> = None;
+    let mut selected_is_aria_row = false;
+    let mut pre_click_url = String::new();
+    let mut pre_click_dom_sig = String::new();
     if chain_ok {
         let t3 = Instant::now();
         let list_js = format!(
@@ -1000,18 +1003,24 @@ pub async fn execute_live_cdp_search_and_select(
                 const out = [];
                 const adSel = {ad_sel_json};
                 const adSet = new Set(adSel ? Array.from(document.querySelectorAll(adSel)) : []);
-                const links = document.querySelectorAll({result_sel_json});
+                const nodes = Array.from(document.querySelectorAll({result_sel_json}));
                 const pat = {verify_pat_json};
-                for (const a of links) {{
+                for (let idx = 0; idx < nodes.length; idx++) {{
                     if (out.length >= 60) break;
-                    const text = (a.innerText || a.textContent || a.getAttribute('title') || '').trim();
+                    const a = nodes[idx];
+                    const text = (a.innerText || a.textContent || a.getAttribute('title') || a.getAttribute('aria-label') || '').trim();
+                    if (!text) continue;
                     const href = a.getAttribute('href') || '';
-                    if (!text || (pat && !href.includes(pat))) continue;
+                    const isLink = a.tagName === 'A' && !!href;
+                    if (isLink) {{
+                        // Preserve strict link-based verify_url_pattern check for apps like YouTube.
+                        if (pat && !href.includes(pat)) continue;
+                    }}
                     const isAd = (adSel && !!a.closest(adSel)) || adSet.has(a);
                     const r = a.getBoundingClientRect();
                     out.push({{
-                        id: href,
-                        role: 'link',
+                        id: isLink ? href : ('aria_idx:' + idx),
+                        role: isLink ? 'link' : (a.getAttribute('role') || 'row'),
                         name: isAd ? ('Ad ' + text) : text,
                         x: Math.round(r.x),
                         y: Math.round(r.y),
@@ -1037,7 +1046,7 @@ pub async fn execute_live_cdp_search_and_select(
                         .into_iter()
                         .map(|item| UiElement {
                             id: item.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            role: "link".into(),
+                            role: item.get("role").and_then(|v| v.as_str()).unwrap_or("link").into(),
                             name: item.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
                             x: item.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                             y: item.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
@@ -1061,7 +1070,13 @@ pub async fn execute_live_cdp_search_and_select(
         let ranked = rank_result_candidates(query, &snap, profile);
         if let Some((best, score)) = ranked.first() {
             let chosen = (*best).clone();
-            selected_label = Some(chosen.name.clone());
+            selected_is_aria_row = chosen.id.starts_with("aria_idx:");
+            let safe_label = if selected_is_aria_row {
+                format!("[{} {}]", profile.id, chosen.id)
+            } else {
+                chosen.name.clone()
+            };
+            selected_label = Some(safe_label.clone());
             step_traces.push(SkillStepTrace {
                 step_number: 3,
                 step: "inspect_results".into(),
@@ -1069,7 +1084,7 @@ pub async fn execute_live_cdp_search_and_select(
                 detail: format!(
                     "Inspected {} candidate(s); top non-ad match '{}' (score {score}).",
                     snap.elements.len(),
-                    chosen.name
+                    safe_label
                 ),
                 elapsed_ms: t3.elapsed().as_millis() as u64,
             });
@@ -1106,28 +1121,73 @@ pub async fn execute_live_cdp_search_and_select(
                     elapsed_ms: 0,
                 });
             } else {
-                let href_json = serde_json::to_string(&chosen.id).unwrap_or_else(|_| "\"\"".into());
-                let click_js = format!(
-                    r#"(function(){{
-                        const target = Array.from(document.querySelectorAll('a[href]')).find(a => a.getAttribute('href') === {href_json});
-                        if (!target) return false;
-                        target.click();
-                        return true;
-                    }})()"#
-                );
+                if selected_is_aria_row {
+                    let sig_js = r#"(function(){
+                        const m = document.querySelector('[role="main"]') || document.body;
+                        const len = m && m.textContent ? m.textContent.length : 0;
+                        return JSON.stringify({ url: location.href, sig: location.hash + '|' + document.title.length + '|' + len });
+                    })()"#;
+                    if let Ok(serde_json::Value::String(s)) =
+                        crate::cdp_client::cdp_eval_json(port, &tab.id, sig_js).await
+                    {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            pre_click_url = v.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            pre_click_dom_sig = v.get("sig").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        }
+                    }
+                }
+                let click_js = if selected_is_aria_row {
+                    let idx_num: usize = chosen
+                        .id
+                        .strip_prefix("aria_idx:")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    format!(
+                        r#"(function(){{
+                            const nodes = document.querySelectorAll({result_sel_json});
+                            const target = nodes[{idx_num}];
+                            if (!target) return false;
+                            target.scrollIntoView({{ block: 'nearest' }});
+                            const hit = target.querySelector('[role="link"], span[data-thread-id], td:nth-child(5), td:nth-child(6)') || target;
+                            for (const evt of ['mousedown', 'mouseup', 'click']) {{
+                                hit.dispatchEvent(new MouseEvent(evt, {{ bubbles: true, cancelable: true, view: window }}));
+                            }}
+                            return true;
+                        }})()"#
+                    )
+                } else {
+                    let href_json = serde_json::to_string(&chosen.id).unwrap_or_else(|_| "\"\"".into());
+                    format!(
+                        r#"(function(){{
+                            const target = Array.from(document.querySelectorAll('a[href]')).find(a => a.getAttribute('href') === {href_json});
+                            if (!target) return false;
+                            target.click();
+                            return true;
+                        }})()"#
+                    )
+                };
                 match crate::cdp_client::cdp_eval_json(port, &tab.id, &click_js).await {
                     Ok(v) if v.as_bool() == Some(true) => {
+                        let safe_detail = if selected_is_aria_row {
+                            format!("Clicked ARIA row '{}' via CDP DOM.", chosen.id)
+                        } else {
+                            format!("Clicked '{}' via DOM href.", chosen.name)
+                        };
                         step_traces.push(SkillStepTrace {
                             step_number: 4,
                             step: "select_item".into(),
                             status: "succeeded".into(),
-                            detail: format!("Clicked '{}' via DOM href.", chosen.name),
+                            detail: safe_detail,
                             elapsed_ms: t4.elapsed().as_millis() as u64,
                         });
                     }
                     _ => {
                         chain_ok = false;
-                        chain_detail = format!("Failed to click matched item '{}'.", chosen.name);
+                        chain_detail = if selected_is_aria_row {
+                            format!("Failed to click matched ARIA row '{}'.", chosen.id)
+                        } else {
+                            format!("Failed to click matched item '{}'.", chosen.name)
+                        };
                         step_traces.push(SkillStepTrace {
                             step_number: 4,
                             step: "select_item".into(),
@@ -1146,9 +1206,32 @@ pub async fn execute_live_cdp_search_and_select(
         let t5 = Instant::now();
         let mut final_url = String::new();
         let mut final_title = String::new();
-        for _ in 0..10 {
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            if let Ok(tabs) = crate::cdp_client::list_tabs(port).await {
+        let sig_js = r#"(function(){
+            const m = document.querySelector('[role="main"]') || document.body;
+            const len = m && m.textContent ? m.textContent.length : 0;
+            return JSON.stringify({ url: location.href, sig: location.hash + '|' + document.title.length + '|' + len });
+        })()"#;
+        let max_polls = if selected_is_aria_row { 16 } else { 10 };
+        let poll_ms = if selected_is_aria_row { 500 } else { 400 };
+        for _ in 0..max_polls {
+            tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+            if selected_is_aria_row {
+                if let Ok(serde_json::Value::String(s)) =
+                    crate::cdp_client::cdp_eval_json(port, &tab.id, sig_js).await
+                {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                        let cur_url = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                        let cur_sig = v.get("sig").and_then(|x| x.as_str()).unwrap_or("");
+                        final_url = cur_url.to_string();
+                        if (!pre_click_url.is_empty() && cur_url != pre_click_url)
+                            || (!pre_click_dom_sig.is_empty() && cur_sig != pre_click_dom_sig)
+                        {
+                            verified = true;
+                            break;
+                        }
+                    }
+                }
+            } else if let Ok(tabs) = crate::cdp_client::list_tabs(port).await {
                 if let Some(cur) = tabs.into_iter().find(|t| t.id == tab.id) {
                     final_url = cur.url;
                     final_title = cur.title;
@@ -1162,12 +1245,19 @@ pub async fn execute_live_cdp_search_and_select(
             }
         }
         chain_detail = if verified {
-            format!(
-                "Verified {} destination: '{final_title}' ({final_url}).",
-                profile.display_name
-            )
+            if selected_is_aria_row {
+                format!(
+                    "Verified {} ARIA row selection via URL/hash or DOM state change (content not logged).",
+                    profile.display_name
+                )
+            } else {
+                format!(
+                    "Verified {} destination: '{final_title}' ({final_url}).",
+                    profile.display_name
+                )
+            }
         } else {
-            format!("Unverified: tab URL remained '{final_url}'.")
+            format!("Unverified: {} state did not change after click.", profile.display_name)
         };
         step_traces.push(SkillStepTrace {
             step_number: 5,

@@ -22,6 +22,7 @@
           "uia_class": null,
           "selectors": [
             "input[aria-label=\"Search mail\"]",
+            "input[aria-label=\"Ask Gmail\"]",
             "[role=\"search\"] input[name=\"q\"]",
             "input[name=\"q\"]"
           ]
