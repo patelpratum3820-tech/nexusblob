@@ -2137,6 +2137,90 @@ mod tests {
         assert!(red.before_state.chars().count() <= MAX_UI_CONTROL_STATE_CHARS);
         assert!(!red.before_state.contains("sk-1234567890abcdef"));
     }
+
+    #[test]
+    fn skill_chain_executes_fail_fast_enforces_cap_and_esc_stop() {
+        struct MockChainExec {
+            fail_at: Option<usize>,
+            ran: std::cell::RefCell<Vec<usize>>,
+        }
+        impl ChainStepExecutor for MockChainExec {
+            fn execute_step(&self, idx: usize, step: &crate::adaptive_planner::SkillProposal) -> ChainStepResult {
+                self.ran.borrow_mut().push(idx);
+                let ok = self.fail_at != Some(idx);
+                ChainStepResult {
+                    step_number: idx + 1,
+                    skill_id: step.skill_id.clone(),
+                    app_id: step.app_id.clone(),
+                    ok,
+                    verified: ok,
+                    blocked: false,
+                    detail: if ok { "ok".into() } else { "failed".into() },
+                    summary: None,
+                    summary_error: None,
+                    before_state: None,
+                    after_state: None,
+                    untrusted_ui_data: step.skill_id == "read_and_explain",
+                    redaction_count: 0,
+                }
+            }
+        }
+
+        let mk = |skill: &str, app: &str| crate::adaptive_planner::SkillProposal {
+            skill_id: skill.into(),
+            app_id: app.into(),
+            args: crate::adaptive_planner::SkillProposalArgs {
+                query: None,
+                url: None,
+                action: None,
+                text: None,
+                question: None,
+                control_id: None,
+                new_tab: true,
+                clear_first: false,
+            },
+            display_summary: skill.into(),
+            refused: false,
+            reason_code: None,
+        };
+
+        // 1. Valid 3-step chain succeeds.
+        let steps = vec![
+            mk("url_navigation", "chrome"),
+            mk("tab_management", "chrome"),
+            mk("read_and_explain", "chrome"),
+        ];
+        let ex = MockChainExec { fail_at: None, ran: std::cell::RefCell::new(vec![]) };
+        let ok = run_skill_chain(&steps, &ex, || false);
+        assert!(ok.ok && ok.verified && ok.contains_untrusted_read);
+        assert_eq!(ok.completed_steps, 3);
+        assert_eq!(ex.ran.borrow().len(), 3);
+
+        // 2. Mid-chain failure halts cleanly (step 3 NEVER runs).
+        let ex_fail = MockChainExec { fail_at: Some(1), ran: std::cell::RefCell::new(vec![]) };
+        let f = run_skill_chain(&steps, &ex_fail, || false);
+        assert!(!f.ok && !f.verified);
+        assert_eq!(f.halted_at_step, Some(2));
+        assert_eq!(*ex_fail.ran.borrow(), vec![0, 1]);
+
+        // 3. Emergency stop halts immediately before step 1.
+        let ex_stop = MockChainExec { fail_at: None, ran: std::cell::RefCell::new(vec![]) };
+        let st = run_skill_chain(&steps, &ex_stop, || true);
+        assert!(!st.ok);
+        assert_eq!(st.halted_at_step, Some(1));
+        assert!(ex_stop.ran.borrow().is_empty());
+
+        // 4. Execution-time step cap rejects > MAX_CHAIN_STEPS.
+        let too_many = vec![
+            mk("tab_management", "chrome"),
+            mk("tab_management", "chrome"),
+            mk("tab_management", "chrome"),
+            mk("tab_management", "chrome"),
+            mk("tab_management", "chrome"),
+        ];
+        let cap_rep = run_skill_chain(&too_many, &ex, || false);
+        assert!(!cap_rep.ok && cap_rep.blocked);
+    }
 }
 
 // =========================================================================
@@ -3177,6 +3261,526 @@ pub async fn execute_live_ui_control<F: Fn() -> bool>(
             "UI control clicked, but no state change was observed.".into()
         },
         steps,
+    }
+}
+
+// =========================================================================
+// Multi-Step Goal Chaining (Bounded <= MAX_CHAIN_STEPS, Fail-Fast, ESC-Safe)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillChainRequest {
+    pub steps: Vec<crate::adaptive_planner::SkillProposal>,
+    #[serde(default = "default_user_typed")]
+    pub input_source: String,
+    #[serde(default = "default_cdp_port")]
+    pub cdp_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChainStepResult {
+    pub step_number: usize,
+    pub skill_id: String,
+    pub app_id: String,
+    pub ok: bool,
+    pub verified: bool,
+    pub blocked: bool,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_state: Option<String>,
+    pub untrusted_ui_data: bool,
+    pub redaction_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillChainReport {
+    pub ok: bool,
+    pub verified: bool,
+    pub blocked: bool,
+    /// When `true`, callers MUST NOT persist raw chain content to SQLite or Learning Lab.
+    pub contains_untrusted_read: bool,
+    pub completed_steps: usize,
+    pub total_steps: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted_at_step: Option<usize>,
+    pub results: Vec<ChainStepResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_summary_error: Option<String>,
+    pub detail: String,
+}
+
+pub trait ChainStepExecutor {
+    fn execute_step(&self, idx: usize, step: &crate::adaptive_planner::SkillProposal) -> ChainStepResult;
+}
+
+/// Sync fail-fast chain runner enforcing `1 <= steps <= MAX_CHAIN_STEPS` and stop check before every step.
+pub fn run_skill_chain<E: ChainStepExecutor, F: Fn() -> bool>(
+    steps: &[crate::adaptive_planner::SkillProposal],
+    executor: &E,
+    is_stopped: F,
+) -> SkillChainReport {
+    let max = crate::adaptive_planner::MAX_CHAIN_STEPS;
+    let contains_untrusted_read = steps.iter().any(|s| s.skill_id == "read_and_explain");
+    if steps.is_empty() || steps.len() > max {
+        return SkillChainReport {
+            ok: false,
+            verified: false,
+            blocked: true,
+            contains_untrusted_read,
+            completed_steps: 0,
+            total_steps: steps.len(),
+            halted_at_step: None,
+            results: Vec::new(),
+            final_summary: None,
+            final_summary_error: None,
+            detail: format!("Chain must contain between 1 and {max} steps."),
+        };
+    }
+
+    let mut results = Vec::with_capacity(steps.len());
+    for (idx, step) in steps.iter().enumerate() {
+        if is_stopped() {
+            return SkillChainReport {
+                ok: false,
+                verified: false,
+                blocked: false,
+                contains_untrusted_read,
+                completed_steps: results.len(),
+                total_steps: steps.len(),
+                halted_at_step: Some(idx + 1),
+                results,
+                final_summary: None,
+                final_summary_error: None,
+                detail: format!("Emergency stop triggered before step {}.", idx + 1),
+            };
+        }
+        let r = executor.execute_step(idx, step);
+        let failed = !r.ok || !r.verified;
+        let blocked = r.blocked;
+        results.push(r);
+        if failed {
+            return SkillChainReport {
+                ok: false,
+                verified: false,
+                blocked,
+                contains_untrusted_read,
+                completed_steps: results.len(),
+                total_steps: steps.len(),
+                halted_at_step: Some(idx + 1),
+                results,
+                final_summary: None,
+                final_summary_error: None,
+                detail: format!("Chain halted at step {} (fail-fast).", idx + 1),
+            };
+        }
+    }
+
+    SkillChainReport {
+        ok: true,
+        verified: true,
+        blocked: false,
+        contains_untrusted_read,
+        completed_steps: results.len(),
+        total_steps: steps.len(),
+        halted_at_step: None,
+        results,
+        final_summary: None,
+        final_summary_error: None,
+        detail: "All chain steps executed and verified.".into(),
+    }
+}
+
+/// Check physical ESC key on Windows (high bit of `GetAsyncKeyState(VK_ESCAPE)`).
+#[cfg(windows)]
+fn is_physical_esc_down() -> bool {
+    extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+    unsafe { GetAsyncKeyState(0x1B) < 0 }
+}
+
+#[cfg(not(windows))]
+fn is_physical_esc_down() -> bool {
+    false
+}
+
+/// Live sequential executor enforcing execution-time step cap (`1..=MAX_CHAIN_STEPS`),
+/// `EmergencyStop` + physical ESC before every step, fail-fast halting, and zero
+/// re-trust of client-submitted step proposals.
+pub async fn execute_live_skill_chain<F: Fn() -> bool + Clone + Send + 'static>(
+    req: &SkillChainRequest,
+    computer: &std::sync::Arc<crate::ComputerControlState>,
+    is_stopped: F,
+) -> SkillChainReport {
+    let max = crate::adaptive_planner::MAX_CHAIN_STEPS;
+    let contains_untrusted_read = req.steps.iter().any(|s| s.skill_id == "read_and_explain");
+    if req.steps.is_empty() || req.steps.len() > max {
+        return SkillChainReport {
+            ok: false,
+            verified: false,
+            blocked: true,
+            contains_untrusted_read,
+            completed_steps: 0,
+            total_steps: req.steps.len(),
+            halted_at_step: None,
+            results: Vec::new(),
+            final_summary: None,
+            final_summary_error: None,
+            detail: format!("Chain must contain between 1 and {max} steps."),
+        };
+    }
+
+    let mut results = Vec::with_capacity(req.steps.len());
+    let mut final_summary: Option<String> = None;
+    let mut final_summary_error: Option<String> = None;
+
+    for (idx, step) in req.steps.iter().enumerate() {
+        // Guardrail 2: check BOTH EmergencyStop and physical ESC before every step.
+        if is_stopped() || is_physical_esc_down() {
+            computer.emergency_stop.trigger();
+            return SkillChainReport {
+                ok: false,
+                verified: false,
+                blocked: false,
+                contains_untrusted_read,
+                completed_steps: results.len(),
+                total_steps: req.steps.len(),
+                halted_at_step: Some(idx + 1),
+                results,
+                final_summary,
+                final_summary_error,
+                detail: format!("Emergency stop / ESC triggered before step {}.", idx + 1),
+            };
+        }
+        if step.refused {
+            return SkillChainReport {
+                ok: false,
+                verified: false,
+                blocked: true,
+                contains_untrusted_read,
+                completed_steps: results.len(),
+                total_steps: req.steps.len(),
+                halted_at_step: Some(idx + 1),
+                results,
+                final_summary,
+                final_summary_error,
+                detail: format!("Refused step {} cannot be executed.", idx + 1),
+            };
+        }
+        let Some(profile) = crate::app_profiles::resolve_profile(&step.app_id) else {
+            return SkillChainReport {
+                ok: false,
+                verified: false,
+                blocked: true,
+                contains_untrusted_read,
+                completed_steps: results.len(),
+                total_steps: req.steps.len(),
+                halted_at_step: Some(idx + 1),
+                results,
+                final_summary,
+                final_summary_error,
+                detail: format!("Unknown AppProfile '{}' at step {}.", step.app_id, idx + 1),
+            };
+        };
+
+        let step_res = match step.skill_id.as_str() {
+            "url_navigation" => {
+                let r = execute_live_url_navigation(
+                    &UrlNavigationRequest {
+                        app_id: profile.id.clone(),
+                        url: step.args.url.clone().unwrap_or_default(),
+                        new_tab: step.args.new_tab,
+                        target_id: None,
+                        input_source: req.input_source.clone(),
+                        cdp_port: req.cdp_port,
+                    },
+                    &profile,
+                    is_stopped.clone(),
+                )
+                .await;
+                ChainStepResult {
+                    step_number: idx + 1,
+                    skill_id: step.skill_id.clone(),
+                    app_id: profile.id,
+                    ok: r.ok,
+                    verified: r.verified,
+                    blocked: r.blocked,
+                    detail: r.detail,
+                    summary: None,
+                    summary_error: None,
+                    before_state: None,
+                    after_state: None,
+                    untrusted_ui_data: false,
+                    redaction_count: 0,
+                }
+            }
+            "tab_management" => {
+                let action = match step.args.action.as_deref().unwrap_or("list") {
+                    "open" => TabAction::Open,
+                    "switch" => TabAction::Switch,
+                    "close" => TabAction::Close,
+                    _ => TabAction::List,
+                };
+                let r = execute_live_tab_management(
+                    &TabManagementRequest {
+                        app_id: profile.id.clone(),
+                        action,
+                        url: step.args.url.clone(),
+                        target_id: None,
+                        query: step.args.query.clone(),
+                        input_source: req.input_source.clone(),
+                        cdp_port: req.cdp_port,
+                    },
+                    &profile,
+                    is_stopped.clone(),
+                )
+                .await;
+                ChainStepResult {
+                    step_number: idx + 1,
+                    skill_id: step.skill_id.clone(),
+                    app_id: profile.id,
+                    ok: r.ok,
+                    verified: r.verified,
+                    blocked: r.blocked,
+                    detail: r.detail,
+                    summary: None,
+                    summary_error: None,
+                    before_state: None,
+                    after_state: None,
+                    untrusted_ui_data: false,
+                    redaction_count: 0,
+                }
+            }
+            "ui_control" => {
+                let r = execute_live_ui_control(
+                    &UiControlRequest {
+                        app_id: profile.id.clone(),
+                        control_id: step.args.control_id.clone().unwrap_or_default(),
+                        input_source: req.input_source.clone(),
+                        cdp_port: req.cdp_port,
+                    },
+                    &profile,
+                    is_stopped.clone(),
+                )
+                .await;
+                ChainStepResult {
+                    step_number: idx + 1,
+                    skill_id: step.skill_id.clone(),
+                    app_id: profile.id,
+                    ok: r.ok,
+                    verified: r.verified,
+                    blocked: r.blocked,
+                    detail: r.detail,
+                    summary: None,
+                    summary_error: None,
+                    before_state: Some(r.before_state),
+                    after_state: Some(r.after_state),
+                    untrusted_ui_data: false,
+                    redaction_count: 0,
+                }
+            }
+            "read_and_explain" => {
+                let mut r = execute_live_read_and_explain(
+                    &ReadAndExplainRequest {
+                        app_id: profile.id.clone(),
+                        question: step.args.question.clone(),
+                        input_source: req.input_source.clone(),
+                        cdp_port: req.cdp_port,
+                    },
+                    &profile,
+                    is_stopped.clone(),
+                )
+                .await;
+                if r.ok && step.args.question.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+                    let addr = crate::ollama_client::configured_ollama_addr();
+                    match summarize_untrusted_content(
+                        &addr,
+                        None,
+                        &r.framed_untrusted_content,
+                        step.args.question.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok((sum, _mdl, extra)) => {
+                            r.summary = Some(sum.clone());
+                            r.redaction_count += extra;
+                            final_summary = Some(sum);
+                        }
+                        Err(e) => {
+                            r.summary_error = Some(e.clone());
+                            final_summary_error = Some(e);
+                        }
+                    }
+                }
+                ChainStepResult {
+                    step_number: idx + 1,
+                    skill_id: step.skill_id.clone(),
+                    app_id: profile.id,
+                    ok: r.ok,
+                    verified: r.verified,
+                    blocked: r.blocked,
+                    detail: r.detail,
+                    summary: r.summary,
+                    summary_error: r.summary_error,
+                    before_state: None,
+                    after_state: None,
+                    untrusted_ui_data: true,
+                    redaction_count: r.redaction_count,
+                }
+            }
+            "text_entry" => {
+                let comp = computer.clone();
+                let stop_fn = is_stopped.clone();
+                let te_req = TextEntryRequest {
+                    app_id: profile.id.clone(),
+                    text: step.args.text.clone().unwrap_or_default(),
+                    clear_first: step.args.clear_first,
+                    input_source: req.input_source.clone(),
+                };
+                let prof_c = profile.clone();
+                let r = tokio::task::spawn_blocking(move || {
+                    let ch = LiveTextEntryChannel { computer: &comp };
+                    run_text_entry(&te_req, &prof_c, &ch, stop_fn)
+                })
+                .await
+                .unwrap_or_else(|e| TextEntryReport {
+                    ok: false,
+                    verified: false,
+                    blocked: false,
+                    app_id: profile.id.clone(),
+                    chars_entered: 0,
+                    detail: format!("Task join failed: {e}"),
+                    steps: Vec::new(),
+                });
+                ChainStepResult {
+                    step_number: idx + 1,
+                    skill_id: step.skill_id.clone(),
+                    app_id: profile.id,
+                    ok: r.ok,
+                    verified: r.verified,
+                    blocked: r.blocked,
+                    detail: r.detail,
+                    summary: None,
+                    summary_error: None,
+                    before_state: None,
+                    after_state: None,
+                    untrusted_ui_data: false,
+                    redaction_count: 0,
+                }
+            }
+            "search_and_select" => {
+                let q = step.args.query.clone().unwrap_or_default();
+                let (ok, verified, detail) = if profile.channel == ChannelKind::BrowserCdp {
+                    if let Some(ref cdp_cfg) = profile.cdp {
+                        let (o, v, _lbl, det, _st, _sn) = execute_live_cdp_search_and_select(
+                            &profile,
+                            cdp_cfg,
+                            &q,
+                            req.cdp_port,
+                            is_stopped.clone(),
+                        )
+                        .await;
+                        (o, v, det)
+                    } else {
+                        (false, false, format!("Profile '{}' is missing CDP configuration.", profile.display_name))
+                    }
+                } else {
+                    let comp = computer.clone();
+                    let prof_c = profile.clone();
+                    let src = req.input_source.clone();
+                    let stop_fn = is_stopped.clone();
+                    let r = tokio::task::spawn_blocking(move || {
+                        let ch = LiveUiaDesktopChannel {
+                            computer: &comp,
+                            max_items: MAX_SNAPSHOT_ITEMS,
+                        };
+                        run_search_and_select(&q, &src, &prof_c, &ch, stop_fn)
+                    })
+                    .await
+                    .unwrap_or_else(|e| SkillRunReport {
+                        ok: false,
+                        verified: false,
+                        app_id: profile.id.clone(),
+                        query: String::new(),
+                        selected_label: None,
+                        verification_detail: format!("Task join failed: {e}"),
+                        steps: Vec::new(),
+                    });
+                    (r.ok, r.verified, r.verification_detail)
+                };
+                ChainStepResult {
+                    step_number: idx + 1,
+                    skill_id: step.skill_id.clone(),
+                    app_id: profile.id,
+                    ok,
+                    verified,
+                    blocked: false,
+                    detail,
+                    summary: None,
+                    summary_error: None,
+                    before_state: None,
+                    after_state: None,
+                    untrusted_ui_data: false,
+                    redaction_count: 0,
+                }
+            }
+            other => ChainStepResult {
+                step_number: idx + 1,
+                skill_id: other.to_string(),
+                app_id: profile.id,
+                ok: false,
+                verified: false,
+                blocked: true,
+                detail: format!("Unsupported chain skill '{other}'."),
+                summary: None,
+                summary_error: None,
+                before_state: None,
+                after_state: None,
+                untrusted_ui_data: false,
+                redaction_count: 0,
+            },
+        };
+
+        let failed = !step_res.ok || !step_res.verified;
+        let blocked = step_res.blocked;
+        results.push(step_res);
+        if failed {
+            return SkillChainReport {
+                ok: false,
+                verified: false,
+                blocked,
+                contains_untrusted_read,
+                completed_steps: results.len(),
+                total_steps: req.steps.len(),
+                halted_at_step: Some(idx + 1),
+                results,
+                final_summary,
+                final_summary_error,
+                detail: format!("Chain halted at step {} (fail-fast).", idx + 1),
+            };
+        }
+    }
+
+    SkillChainReport {
+        ok: true,
+        verified: true,
+        blocked: false,
+        contains_untrusted_read,
+        completed_steps: results.len(),
+        total_steps: req.steps.len(),
+        halted_at_step: None,
+        results,
+        final_summary,
+        final_summary_error,
+        detail: "All chain steps executed and verified.".into(),
     }
 }
 

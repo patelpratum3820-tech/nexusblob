@@ -478,6 +478,84 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
     })
 }
 
+pub const MAX_CHAIN_STEPS: usize = 4;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillChainProposal {
+    pub steps: Vec<SkillProposal>,
+    pub display_summary: String,
+    pub refused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelChain {
+    #[serde(default)]
+    steps: Vec<serde_json::Value>,
+}
+
+fn refuse_chain(reason_code: &str, summary: String) -> SkillChainProposal {
+    SkillChainProposal {
+        steps: Vec::new(),
+        display_summary: summary,
+        refused: true,
+        reason_code: Some(reason_code.into()),
+    }
+}
+
+/// Strictly parse and validate a bounded multi-step chain (`1 <= steps <= MAX_CHAIN_STEPS`).
+/// If ANY step is refused, unmapped, secret-like, or lacks capability, the ENTIRE chain is refused.
+pub fn parse_skill_chain_json(raw_json: &str, goal: &str) -> Result<SkillChainProposal, String> {
+    if let Some(reason) = check_unsupported_or_destructive_goal(goal) {
+        return Ok(refuse_chain(
+            reason,
+            format!("Refused entire chain: unsupported or destructive action ({reason})."),
+        ));
+    }
+
+    let parsed: RawModelChain = serde_json::from_str(raw_json.trim())
+        .map_err(|e| format!("Invalid skill chain JSON: {e}"))?;
+    if parsed.steps.is_empty() {
+        return Err("Skill chain must contain at least 1 step.".into());
+    }
+    if parsed.steps.len() > MAX_CHAIN_STEPS {
+        return Ok(refuse_chain(
+            "too_many_steps",
+            format!("Refused chain with {} steps (maximum is {MAX_CHAIN_STEPS}).", parsed.steps.len()),
+        ));
+    }
+
+    let mut validated = Vec::with_capacity(parsed.steps.len());
+    let mut parts = Vec::with_capacity(parsed.steps.len());
+    for (idx, step_val) in parsed.steps.iter().enumerate() {
+        let step_json = serde_json::to_string(step_val)
+            .map_err(|e| format!("Failed to serialize step {}: {e}", idx + 1))?;
+        let prop = parse_skill_proposal_json(&step_json, "")?;
+        if prop.refused {
+            let code = prop.reason_code.clone().unwrap_or_else(|| "step_refused".into());
+            return Ok(refuse_chain(
+                &code,
+                format!(
+                    "Refused entire chain at step {}: {}",
+                    idx + 1,
+                    prop.display_summary
+                ),
+            ));
+        }
+        parts.push(format!("{}. {}", idx + 1, prop.skill_id));
+        validated.push(prop);
+    }
+
+    let (summary, _) = crate::learning_lab::redact_text(&parts.join(" → "));
+    Ok(SkillChainProposal {
+        steps: validated,
+        display_summary: summary,
+        refused: false,
+        reason_code: None,
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlannedStep {
     pub action: String,
@@ -867,6 +945,62 @@ mod tests {
         .unwrap();
         assert!(p_ui_bad.refused);
         assert_eq!(p_ui_bad.reason_code.as_deref(), Some("unknown_control"));
+    }
+
+    #[test]
+    fn skill_chain_parser_validates_all_steps_cap_and_all_or_nothing_refusal() {
+        // 1. Valid 3-step chain.
+        let ok = parse_skill_chain_json(
+            r#"{"steps":[
+                {"skill_id":"url_navigation","app":"chrome","url":"https://mail.google.com"},
+                {"skill_id":"search_and_select","app":"gmail","query":"invoice"},
+                {"skill_id":"read_and_explain","app":"gmail","question":"explain top email"}
+            ]}"#,
+            "open gmail, search invoice, and explain the top email",
+        )
+        .unwrap();
+        assert!(!ok.refused);
+        assert_eq!(ok.steps.len(), 3);
+        assert_eq!(ok.steps[2].skill_id, "read_and_explain");
+
+        // 2. Blocked step in middle refuses ENTIRE chain.
+        let blk = parse_skill_chain_json(
+            r#"{"steps":[
+                {"skill_id":"url_navigation","app":"chrome","url":"https://mail.google.com"},
+                {"skill_id":"send_email","app":"gmail","query":"hi"},
+                {"skill_id":"read_and_explain","app":"gmail","question":"check"}
+            ]}"#,
+            "open gmail and notify bob",
+        );
+        // send_email is not in valid skill list -> honest error (or refused on destructive goal).
+        assert!(blk.is_err() || blk.unwrap().refused);
+
+        // 3. Destructive compound goal refused before parsing steps.
+        let goal_blk = parse_skill_chain_json(
+            r#"{"steps":[{"skill_id":"url_navigation","app":"chrome","url":"https://example.com"}]}"#,
+            "open gmail and delete this email",
+        )
+        .unwrap();
+        assert!(goal_blk.refused);
+        assert_eq!(goal_blk.reason_code.as_deref(), Some("delete_email"));
+
+        // 4. Too many steps (> MAX_CHAIN_STEPS) refused.
+        let too_many = parse_skill_chain_json(
+            r#"{"steps":[
+                {"skill_id":"tab_management","app":"chrome","action":"list"},
+                {"skill_id":"tab_management","app":"chrome","action":"list"},
+                {"skill_id":"tab_management","app":"chrome","action":"list"},
+                {"skill_id":"tab_management","app":"chrome","action":"list"},
+                {"skill_id":"tab_management","app":"chrome","action":"list"}
+            ]}"#,
+            "list tabs 5 times",
+        )
+        .unwrap();
+        assert!(too_many.refused);
+        assert_eq!(too_many.reason_code.as_deref(), Some("too_many_steps"));
+
+        // 5. Invalid JSON fails honestly.
+        assert!(parse_skill_chain_json("not json", "open chrome").is_err());
     }
 
     #[test]

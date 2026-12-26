@@ -5415,6 +5415,168 @@ async fn planner_propose_skill_handler(
     }
 }
 
+/// Multi-step chain planner endpoint (bounded `1..=MAX_CHAIN_STEPS`). Never auto-executes.
+async fn planner_propose_chain_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ProposeSkillRequest>,
+) -> Response {
+    let goal = req.goal.trim();
+    if goal.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Goal cannot be empty." })),
+        )
+            .into_response();
+    }
+
+    if let Some(reason_code) = adaptive_planner::check_unsupported_or_destructive_goal(goal) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "refused": true,
+                "reason_code": reason_code,
+                "chain": {
+                    "steps": [],
+                    "display_summary": format!("Refused entire chain ({reason_code})."),
+                    "refused": true,
+                    "reason_code": reason_code
+                },
+                "model": "deterministic_guard",
+                "latency_ms": 0
+            })),
+        )
+            .into_response();
+    }
+
+    let addr = ollama_client::configured_ollama_addr();
+    let models = match ollama_client::list_installed_models(&addr).await {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+    let Some(model) = ollama_client::select_preferred_planner_model(&models, req.preferred_model.as_deref()) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "ok": false, "error": "No installed non-vision text model found in Ollama." })),
+        )
+            .into_response();
+    };
+
+    let bundle = rag_planner::build_context_bundle(&state.experiences, goal, None);
+    let base_sys = concat!(
+        "You are a conservative desktop multi-step chain planner. Reply with ONE JSON object ONLY (no markdown):\n",
+        "{\"steps\":[{\"skill_id\":\"...\",\"app_id\":\"...\",\"query\":\"...\",\"url\":\"...\",\"action\":\"...\",\"text\":\"...\",\"question\":\"...\",\"control_id\":\"...\",\"new_tab\":true}]}\n",
+        "Return between 1 and 4 ordered steps.\n",
+        "Valid skill_id: search_and_select, url_navigation, tab_management, text_entry, read_and_explain, ui_control.\n",
+        "Valid app_id: youtube, settings, spotify, chrome, edge, notepad, whatsapp, google_calendar, gmail.\n",
+        "For ui_control on youtube: control_id is play_pause, mute, next, or fullscreen. On google_calendar: today_button, next_period, prev_period.\n",
+        "For tab_management, action is list, open, switch, or close."
+    );
+    let sys = rag_planner::build_planning_system_prompt(base_sys, &bundle);
+    let started = std::time::Instant::now();
+    let chat = match ollama_client::chat_once_deterministic(
+        &addr,
+        &model,
+        vec![
+            ollama_client::OllamaChatMessage { role: "system".into(), content: sys },
+            ollama_client::OllamaChatMessage { role: "user".into(), content: goal.to_string() },
+        ],
+        std::time::Duration::from_secs(35),
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match adaptive_planner::parse_skill_chain_json(&chat.content, goal) {
+        Ok(chain) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "refused": chain.refused,
+                "reason_code": chain.reason_code,
+                "chain": chain,
+                "rag_provenance": {
+                    "target_app": bundle.target_app,
+                    "example_count": bundle.examples.len(),
+                    "context_chars": bundle.char_count,
+                    "cannot_authorize_permissions": true
+                },
+                "model": model,
+                "latency_ms": latency_ms
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "ok": false,
+                "refused": false,
+                "error": e,
+                "model": model,
+                "latency_ms": latency_ms
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// Execute an explicitly approved multi-step chain sequentially (fail-fast, ESC-safe).
+/// Preserves ZERO persistence whenever any step is `read_and_explain`.
+async fn skill_run_chain_handler(
+    State(state): State<AppState>,
+    Json(req): Json<universal_skill::SkillChainRequest>,
+) -> Response {
+    let stop_flag = state.computer.emergency_stop.clone();
+    let computer = std::sync::Arc::new(state.computer.clone());
+    let rep = universal_skill::execute_live_skill_chain(&req, &computer, move || {
+        stop_flag.is_stopped()
+    })
+    .await;
+    let status = if rep.blocked {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    // Zero persistence guard: never record chains containing `read_and_explain`.
+    if !rep.contains_untrusted_read {
+        let _ = state.experiences.record_experience(
+            &experience_store::NewExperienceInput {
+                task_id: format!("skill_chain_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()),
+                user_request: format!("chain ({} steps)", rep.total_steps),
+                interpreted_intent: "skill_chain".into(),
+                app_name: req.steps.first().map(|s| s.app_id.clone()).unwrap_or_default(),
+                selected_method: "MultiStepChain".into(),
+                why_app: "AppProfile registry".into(),
+                why_method: "approved multi-step chain".into(),
+                identified_element: format!("{}/{} steps", rep.completed_steps, rep.total_steps),
+                verification_detail: rep.detail.clone(),
+                influenced_by_experience_id: None,
+                final_outcome: if rep.blocked { "blocked" } else if rep.verified { "verified" } else { "failed" }.into(),
+                verified: rep.verified,
+                failure_category: None,
+                duration_ms: 0,
+            },
+            &[],
+        );
+    }
+    (status, Json(rep)).into_response()
+}
+
 async fn planner_eval_generalization_handler(Query(q): Query<EvalLiveQuery>) -> Response {
     match generalization_benchmark::run_generalization_live_ollama(
         ollama_client::DEFAULT_OLLAMA_ADDR,
@@ -5938,6 +6100,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/planner/eval-live", get(planner_eval_live_handler))
         .route("/api/planner/eval-generalization", get(planner_eval_generalization_handler))
         .route("/api/planner/propose-skill", post(planner_propose_skill_handler))
+        .route("/api/planner/propose-chain", post(planner_propose_chain_handler))
+        .route("/api/skills/run-chain", post(skill_run_chain_handler))
         .route("/api/learning-lab/report", get(learning_lab_report_handler))
         .route("/api/learning-lab/export", post(learning_lab_export_handler))
         .route("/api/experience/tasks", get(experience_list_handler))

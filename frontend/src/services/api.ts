@@ -1855,6 +1855,32 @@ export const api = {
       if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
       return data;
     },
+    proposeChain: async (goal: string, preferredModel?: string) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/planner/propose-chain`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    runChain: async (steps: any[], cdpPort?: number) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/run-chain`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          steps,
+          input_source: 'user_typed',
+          ...(cdpPort ? { cdp_port: cdpPort } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data?.blocked === undefined) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
   },
   learningLab: {
     report: async (): Promise<{
