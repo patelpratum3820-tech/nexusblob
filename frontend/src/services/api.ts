@@ -1753,10 +1753,35 @@ export const api = {
         display_name: string;
         aliases: string[];
         channel: 'uia_desktop' | 'browser_cdp';
-        capabilities: Array<'search_and_select' | 'tab_management' | 'url_navigation' | 'text_entry'>;
+        capabilities: Array<'search_and_select' | 'tab_management' | 'url_navigation' | 'text_entry' | 'read_and_explain'>;
       }>;
     }> =>
       safeFetch(`${API_BASE}/skills/profiles`, undefined, { profiles: [] }),
+    appMaps: async (): Promise<{
+      app_maps: Array<{
+        schema_version: number;
+        id: string;
+        display_name: string;
+        aliases: string[];
+        channel: string;
+        url_pattern?: string | null;
+        modules: Array<{ id: string; description: string }>;
+        safe_actions: Array<{ skill: string; verify: string }>;
+        blocked_actions: string[];
+      }>;
+    }> =>
+      safeFetch(`${API_BASE}/skills/app-maps`, undefined, { app_maps: [] }),
+    readAndExplain: async (payload: { app_id: string; question?: string; cdp_port?: number }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/read-and-explain`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data?.blocked === undefined) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
     searchAndSelect: async (payload: { app_id: string; query: string; cdp_port?: number }) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/skills/search-and-select`, {

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Eye, FolderOpen, Globe, Monitor, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Terminal, Trash2, Zap } from 'lucide-react';
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
+import { AppMapsInspectorPanel } from './AppMapsInspectorPanel';
 import { AssistantOneBoxPanel } from './AssistantOneBoxPanel';
 import { ComputerControlCard } from './ComputerControlCard';
 import { ExperienceLearningPanel } from './ExperienceLearningPanel';
@@ -234,6 +235,7 @@ export const ActionLogView: React.FC = () => {
 
         {/* Universal Skill Runner & Local Learning Lab */}
         <UniversalSkillRunnerPanel />
+        <AppMapsInspectorPanel />
         <LearningLabPanel />
 
         {/* Persistent Experience-Based Learning & Explainable Task Timeline */}

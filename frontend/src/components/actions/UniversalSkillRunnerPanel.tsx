@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   Globe,
   Layers,
@@ -13,7 +14,7 @@ import {
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
 
-type SkillId = 'search_and_select' | 'url_navigation' | 'tab_management' | 'text_entry';
+type SkillId = 'search_and_select' | 'url_navigation' | 'tab_management' | 'text_entry' | 'read_and_explain';
 type TabOp = 'list' | 'open' | 'switch' | 'close';
 
 interface ProfileItem {
@@ -37,6 +38,7 @@ const SKILL_META: Array<{ id: SkillId; label: string; icon: React.ReactNode }> =
   { id: 'url_navigation', label: 'URL Navigation', icon: <Globe className="w-3.5 h-3.5" /> },
   { id: 'tab_management', label: 'Tab Manager', icon: <Layers className="w-3.5 h-3.5" /> },
   { id: 'text_entry', label: 'Text Entry', icon: <Type className="w-3.5 h-3.5" /> },
+  { id: 'read_and_explain', label: 'Read & Explain', icon: <BookOpen className="w-3.5 h-3.5" /> },
 ];
 
 export const UniversalSkillRunnerPanel: React.FC = () => {
@@ -91,8 +93,10 @@ export const UniversalSkillRunnerPanel: React.FC = () => {
           url: tabAction === 'open' ? url : undefined,
           query: tabAction === 'switch' || tabAction === 'close' ? tabQuery : undefined,
         });
-      } else {
+      } else if (selectedSkill === 'text_entry') {
         res = await api.universalSkills.textEntry({ app_id: appId, text, clear_first: clearFirst });
+      } else {
+        res = await api.universalSkills.readAndExplain({ app_id: appId, question: query || 'Summarize the visible content concisely.' });
       }
       setResult(res);
       emitNexusToast({
@@ -271,6 +275,16 @@ export const UniversalSkillRunnerPanel: React.FC = () => {
           </>
         )}
 
+        {selectedSkill === 'read_and_explain' && (
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Question (e.g. summarize this mail, find Alex birthday) — read-only, not saved"
+            className="flex-1 min-w-[220px] px-3 py-1.5 rounded-xl text-xs bg-white/90 border border-slate-200"
+          />
+        )}
+
         <button
           type="button"
           disabled={running}
@@ -330,6 +344,17 @@ export const UniversalSkillRunnerPanel: React.FC = () => {
                   <span className="w-full text-[10px] text-slate-500">{s.detail}</span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {result.summary && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-slate-800 whitespace-pre-wrap">
+              {String(result.summary)}
+            </div>
+          )}
+          {result.summary_error && (
+            <div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              Summary unavailable: {String(result.summary_error)}
             </div>
           )}
 

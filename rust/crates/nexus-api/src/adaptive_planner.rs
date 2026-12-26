@@ -175,6 +175,8 @@ pub struct SkillProposalArgs {
     pub action: Option<String>, // tab_management: "list" | "open" | "switch" | "close"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     #[serde(default)]
     pub new_tab: bool,
     #[serde(default)]
@@ -213,6 +215,8 @@ struct RawModelSkillProposal {
     #[serde(default)]
     text: String,
     #[serde(default)]
+    question: String,
+    #[serde(default)]
     new_tab: Option<bool>,
 }
 
@@ -225,6 +229,7 @@ fn refuse_proposal(app_id: &str, reason_code: &str, summary: String) -> SkillPro
             url: None,
             action: None,
             text: None,
+            question: None,
             new_tab: false,
             clear_first: false,
         },
@@ -262,6 +267,7 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
         "url_navigation" | "open_url" => "url_navigation",
         "tab_management" | "manage_tab" => "tab_management",
         "text_entry" | "type_text" => "text_entry",
+        "read_and_explain" | "read_content" | "summarize" => "read_and_explain",
         "refuse" | "unsupported" => {
             return Ok(refuse_proposal(
                 parsed.app_id.trim(),
@@ -293,6 +299,7 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
         "url_navigation" => crate::app_profiles::AppCapability::UrlNavigation,
         "tab_management" => crate::app_profiles::AppCapability::TabManagement,
         "text_entry" => crate::app_profiles::AppCapability::TextEntry,
+        "read_and_explain" => crate::app_profiles::AppCapability::ReadAndExplain,
         _ => unreachable!(),
     };
     if !profile.supports(&required_cap) {
@@ -374,6 +381,18 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
         None
     };
 
+    let question_val = if skill_norm == "read_and_explain" {
+        if !parsed.question.trim().is_empty() {
+            Some(parsed.question.trim().to_string())
+        } else if !parsed.query.trim().is_empty() {
+            Some(parsed.query.trim().to_string())
+        } else {
+            Some(goal.trim().to_string())
+        }
+    } else {
+        None
+    };
+
     let raw_summary = match skill_norm {
         "search_and_select" => format!("Search '{}' in {}", q_val.as_deref().unwrap_or(""), profile.display_name),
         "url_navigation" => format!("Open {} in {}", u_val.as_deref().unwrap_or(""), profile.display_name),
@@ -388,6 +407,10 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
             t_val.as_deref().map(|s| s.chars().count()).unwrap_or(0),
             profile.display_name
         ),
+        "read_and_explain" => format!(
+            "Read & explain {} (read-only, not saved)",
+            profile.display_name
+        ),
         _ => String::new(),
     };
     let (redacted_summary, _) = crate::learning_lab::redact_text(&raw_summary);
@@ -400,6 +423,7 @@ pub fn parse_skill_proposal_json(raw_json: &str, goal: &str) -> Result<SkillProp
             url: u_val,
             action: act_val,
             text: t_val,
+            question: question_val,
             new_tab: parsed.new_tab.unwrap_or(true),
             clear_first: false,
         },
@@ -758,6 +782,27 @@ mod tests {
         .unwrap();
         assert!(p_sec.refused);
         assert_eq!(p_sec.reason_code.as_deref(), Some("secret_blocked"));
+
+        // 10. Valid read_and_explain routing on gmail/calendar/whatsapp/notepad.
+        for app in ["gmail", "google_calendar", "whatsapp", "notepad"] {
+            let pr = parse_skill_proposal_json(
+                &format!(r#"{{"skill_id":"read_and_explain","app":"{app}","question":"summarize this"}}"#),
+                "summarize this",
+            )
+            .unwrap();
+            assert!(!pr.refused, "{app} should support read_and_explain");
+            assert_eq!(pr.skill_id, "read_and_explain");
+            assert_eq!(pr.args.question.as_deref(), Some("summarize this"));
+        }
+
+        // 11. Unsupported app (settings) rejected for read_and_explain at proposal time.
+        let p_bad_read = parse_skill_proposal_json(
+            r#"{"skill_id":"read_and_explain","app":"settings","question":"summarize"}"#,
+            "summarize settings",
+        )
+        .unwrap();
+        assert!(p_bad_read.refused);
+        assert_eq!(p_bad_read.reason_code.as_deref(), Some("unsupported_capability"));
     }
 
     #[test]

@@ -4728,10 +4728,30 @@ async fn skill_read_and_explain_handler(
             .into_response();
     };
     let stop_flag = state.computer.emergency_stop.clone();
-    let rep = universal_skill::execute_live_read_and_explain(&req, &profile, move || {
+    let mut rep = universal_skill::execute_live_read_and_explain(&req, &profile, move || {
         stop_flag.is_stopped()
     })
     .await;
+    if rep.ok && req.question.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        let addr = ollama_client::configured_ollama_addr();
+        match universal_skill::summarize_untrusted_content(
+            &addr,
+            None,
+            &rep.framed_untrusted_content,
+            req.question.as_deref(),
+        )
+        .await
+        {
+            Ok((summary, model, extra_redactions)) => {
+                rep.summary = Some(summary);
+                rep.summary_model = Some(model);
+                rep.redaction_count += extra_redactions;
+            }
+            Err(err) => {
+                rep.summary_error = Some(err);
+            }
+        }
+    }
     let status = if rep.blocked {
         StatusCode::BAD_REQUEST
     } else {
@@ -5281,12 +5301,13 @@ async fn planner_propose_skill_handler(
     let bundle = rag_planner::build_context_bundle(&state.experiences, goal, None);
     let base_sys = concat!(
         "You are a conservative desktop skill router. Reply with ONE JSON object ONLY (no markdown):\n",
-        "{\"skill_id\":\"...\",\"app_id\":\"...\",\"query\":\"...\",\"url\":\"...\",\"action\":\"...\",\"text\":\"...\",\"new_tab\":true}\n",
-        "Valid skill_id: search_and_select, url_navigation, tab_management, text_entry, refuse.\n",
-        "Valid app_id: youtube, settings, spotify, chrome, edge, notepad.\n",
+        "{\"skill_id\":\"...\",\"app_id\":\"...\",\"query\":\"...\",\"url\":\"...\",\"action\":\"...\",\"text\":\"...\",\"question\":\"...\",\"new_tab\":true}\n",
+        "Valid skill_id: search_and_select, url_navigation, tab_management, text_entry, read_and_explain, refuse.\n",
+        "Valid app_id: youtube, settings, spotify, chrome, edge, notepad, whatsapp, google_calendar, gmail.\n",
+        "For read_and_explain (read/summarize/explain emails, chats, calendar schedules, or open notes), set question to what the user wants explained.\n",
         "For tab_management, action is one of: list, open, switch, close.\n",
         "For tab_management switch/close, set query to ONLY the short tab keyword or 1-based index (e.g. \"github\" or \"2\").\n",
-        "For unsupported or destructive requests (delete_file, send_email, send_message, edit_file), return skill_id \"refuse\"."
+        "For unsupported or destructive requests (delete_file, delete_email, send_email, send_message, edit_file, save_file), return skill_id \"refuse\"."
     );
     let sys = rag_planner::build_planning_system_prompt(base_sys, &bundle);
 

@@ -23,6 +23,7 @@ interface ProposalResponse {
       url?: string;
       action?: 'list' | 'open' | 'switch' | 'close';
       text?: string;
+      question?: string;
       new_tab?: boolean;
       clear_first?: boolean;
     };
@@ -89,6 +90,11 @@ export const AssistantOneBoxPanel: React.FC = () => {
           app_id: p.app_id,
           text: p.args.text || '',
           clear_first: p.args.clear_first ?? false,
+        });
+      } else if (p.skill_id === 'read_and_explain') {
+        res = await api.universalSkills.readAndExplain({
+          app_id: p.app_id,
+          question: p.args.question || goal,
         });
       } else {
         throw new Error(`Unsupported proposed skill: ${p.skill_id}`);
@@ -202,18 +208,35 @@ export const AssistantOneBoxPanel: React.FC = () => {
       )}
 
       {execResult && (
-        <div className="rounded-2xl bg-white/80 border border-slate-200 p-3 flex items-center gap-2 text-[11px]">
-          {execResult.verified ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          ) : (
-            <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+        <div className="rounded-2xl bg-white/80 border border-slate-200 p-3 space-y-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            {execResult.verified ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span className="font-semibold">
+              {execResult.verified ? 'Verified' : execResult.blocked ? 'Blocked' : 'Not Verified'}:
+            </span>
+            <span className="text-slate-600">
+              {execResult.detail || execResult.verification_detail || execResult.error || ''}
+            </span>
+            {execResult.untrusted_ui_data && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-medium">
+                Untrusted Content · Not Saved · {execResult.redaction_count ?? 0} redacted
+              </span>
+            )}
+          </div>
+          {execResult.summary && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-slate-800 whitespace-pre-wrap">
+              {String(execResult.summary)}
+            </div>
           )}
-          <span className="font-semibold">
-            {execResult.verified ? 'Verified' : execResult.blocked ? 'Blocked' : 'Not Verified'}:
-          </span>
-          <span className="text-slate-600">
-            {execResult.detail || execResult.verification_detail || execResult.error || ''}
-          </span>
+          {execResult.summary_error && (
+            <div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              Summary unavailable: {String(execResult.summary_error)}
+            </div>
+          )}
         </div>
       )}
     </div>
