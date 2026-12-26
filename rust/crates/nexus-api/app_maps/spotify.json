@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "spotify",
+  "display_name": "Spotify",
+  "aliases": ["spotify desktop", "open.spotify.com"],
+  "channel": "uia_desktop",
+  "url_pattern": null,
+  "lifecycle": {
+    "launch": "open_installed_app_spotify",
+    "focus": "uia_activate_window",
+    "close": "window_close"
+  },
+  "modules": [
+    {
+      "id": "search_bar",
+      "description": "Search tracks, artists, and albums on Spotify",
+      "controls": [
+        {
+          "id": "search_input",
+          "role": "Edit",
+          "aria_name": "What do you want to play?",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "player_controls",
+      "description": "Mapped media playback buttons (desktop UIA execution pending)",
+      "controls": [
+        {
+          "id": "play_pause",
+          "role": "Button",
+          "aria_name": "Play",
+          "uia_class": null,
+          "selectors": []
+        },
+        {
+          "id": "next",
+          "role": "Button",
+          "aria_name": "Next",
+          "uia_class": null,
+          "selectors": []
+        },
+        {
+          "id": "previous",
+          "role": "Button",
+          "aria_name": "Previous",
+          "uia_class": null,
+          "selectors": []
+        },
+        {
+          "id": "mute",
+          "role": "Button",
+          "aria_name": "Mute",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "now_playing_reader",
+      "description": "Read-only currently playing track metadata snapshot",
+      "controls": [
+        {
+          "id": "now_playing_info",
+          "role": "Group",
+          "aria_name": "Now playing",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "search_and_select", "verify": "uia_window_or_control_state_changed" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]
+}

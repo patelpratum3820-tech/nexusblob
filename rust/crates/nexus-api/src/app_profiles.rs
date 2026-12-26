@@ -314,6 +314,42 @@ pub fn gmail_profile() -> AppProfile {
     }
 }
 
+pub fn vscode_profile() -> AppProfile {
+    AppProfile {
+        id: "vscode".into(),
+        display_name: "VS Code".into(),
+        aliases: vec!["vs code".into(), "visual studio code".into(), "code".into()],
+        channel: ChannelKind::UiaDesktop,
+        capabilities: vec![
+            AppCapability::SearchAndSelect,
+            AppCapability::ReadAndExplain,
+        ],
+        window_hints: vec!["visual studio code".into(), "vscode".into()],
+        search_hints: vec!["command palette".into(), "search".into()],
+        always_noise_labels: vec![],
+        conditional_noise_labels: vec![],
+        cdp: None,
+    }
+}
+
+pub fn file_explorer_profile() -> AppProfile {
+    AppProfile {
+        id: "file_explorer".into(),
+        display_name: "File Explorer".into(),
+        aliases: vec!["explorer".into(), "file manager".into(), "windows explorer".into()],
+        channel: ChannelKind::UiaDesktop,
+        capabilities: vec![
+            AppCapability::SearchAndSelect,
+            AppCapability::ReadAndExplain,
+        ],
+        window_hints: vec!["file explorer".into(), "explorer".into()],
+        search_hints: vec!["search".into(), "address".into()],
+        always_noise_labels: vec![],
+        conditional_noise_labels: vec![],
+        cdp: None,
+    }
+}
+
 pub fn list_profiles() -> Vec<AppProfile> {
     vec![
         youtube_profile(),
@@ -325,6 +361,8 @@ pub fn list_profiles() -> Vec<AppProfile> {
         whatsapp_profile(),
         google_calendar_profile(),
         gmail_profile(),
+        vscode_profile(),
+        file_explorer_profile(),
     ]
 }
 
@@ -345,9 +383,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_resolves_all_six_profiles_and_aliases() {
+    fn registry_resolves_all_eleven_profiles_and_aliases() {
         let all = list_profiles();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 11);
         for p in &all {
             assert!(!p.window_hints.is_empty(), "{} missing window_hints", p.id);
             assert!(!p.capabilities.is_empty(), "{} missing capabilities", p.id);
@@ -355,6 +393,8 @@ mod tests {
 
         assert_eq!(resolve_profile("yt").unwrap().id, "youtube");
         assert_eq!(resolve_profile("windows settings").unwrap().id, "settings");
+        // Cross-resolution: windows_settings map id must resolve to settings_profile().
+        assert_eq!(resolve_profile("windows_settings").unwrap().id, "settings");
         assert_eq!(resolve_profile("spotify").unwrap().id, "spotify");
         assert_eq!(resolve_profile("google chrome").unwrap().id, "chrome");
         assert_eq!(resolve_profile("msedge").unwrap().id, "edge");
@@ -362,13 +402,18 @@ mod tests {
         assert_eq!(resolve_profile("wa").unwrap().id, "whatsapp");
         assert_eq!(resolve_profile("gcal").unwrap().id, "google_calendar");
         assert_eq!(resolve_profile("google mail").unwrap().id, "gmail");
+        assert_eq!(resolve_profile("vs code").unwrap().id, "vscode");
+        assert_eq!(resolve_profile("windows explorer").unwrap().id, "file_explorer");
         assert!(resolve_profile("unknown-app-xyz").is_none());
 
-        // Capability gating: Notepad must NOT advertise SearchAndSelect.
+        // Capability gating: Notepad must NOT advertise SearchAndSelect; Spotify UIA stays honest on UiControl.
         assert!(!notepad_profile().supports(&AppCapability::SearchAndSelect));
+        assert!(!spotify_profile().supports(&AppCapability::UiControl));
         assert!(youtube_profile().supports(&AppCapability::SearchAndSelect));
         assert!(settings_profile().supports(&AppCapability::SearchAndSelect));
         assert!(spotify_profile().supports(&AppCapability::SearchAndSelect));
+        assert!(vscode_profile().supports(&AppCapability::SearchAndSelect));
+        assert!(file_explorer_profile().supports(&AppCapability::SearchAndSelect));
         assert!(chrome_profile().supports(&AppCapability::TabManagement));
         assert!(chrome_profile().supports(&AppCapability::UrlNavigation));
         assert!(edge_profile().supports(&AppCapability::TabManagement));

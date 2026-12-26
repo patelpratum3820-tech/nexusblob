@@ -61,6 +61,10 @@ impl AppMap {
             "message_reader",
             "event_list_reader",
             "video_reader",
+            "now_playing_reader",
+            "settings_page_reader",
+            "file_list_reader",
+            "editor_reader",
             "thread_list",
             "chat_list",
         ];
@@ -130,6 +134,10 @@ const RAW_MAPS: &[&str] = &[
     include_str!("../app_maps/whatsapp.json"),
     include_str!("../app_maps/google_calendar.json"),
     include_str!("../app_maps/gmail.json"),
+    include_str!("../app_maps/vscode.json"),
+    include_str!("../app_maps/file_explorer.json"),
+    include_str!("../app_maps/windows_settings.json"),
+    include_str!("../app_maps/spotify.json"),
 ];
 
 pub fn list_app_maps() -> Vec<AppMap> {
@@ -156,9 +164,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_six_priority_app_maps_parse_and_enforce_semantic_locators() {
+    fn all_ten_app_maps_parse_and_enforce_semantic_locators() {
         let maps = list_app_maps();
-        assert_eq!(maps.len(), 6);
+        assert_eq!(maps.len(), 10);
         let expected_ids = [
             "notepad",
             "chrome",
@@ -166,6 +174,10 @@ mod tests {
             "whatsapp",
             "google_calendar",
             "gmail",
+            "vscode",
+            "file_explorer",
+            "windows_settings",
+            "spotify",
         ];
         for id in expected_ids {
             let m = resolve_app_map(id).unwrap_or_else(|| panic!("missing map {id}"));
@@ -191,6 +203,22 @@ mod tests {
             assert!(!raw.contains("\"x\":"), "{id} must not contain raw x coords");
             assert!(!raw.contains("\"y\":"), "{id} must not contain raw y coords");
         }
+
+        // Cross-resolution between settings profile id and windows_settings map id.
+        assert_eq!(resolve_app_map("settings").unwrap().id, "windows_settings");
+
+        // Verify Spotify keeps player_controls mapped while staying honest about ui_control.
+        let spotify = resolve_app_map("spotify").unwrap();
+        for ctrl_id in ["play_pause", "next", "previous", "mute"] {
+            assert!(
+                spotify.resolve_control(ctrl_id).is_some(),
+                "spotify must map {ctrl_id}"
+            );
+        }
+        assert!(
+            !spotify.supports_skill("ui_control"),
+            "spotify uia_desktop must not advertise live ui_control until desktop execution exists"
+        );
 
         // Verify ARIA/semantic selectors come BEFORE obfuscated CSS classes.
         let gmail = resolve_app_map("gmail").unwrap();

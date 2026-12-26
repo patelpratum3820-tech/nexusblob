@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "vscode",
+  "display_name": "VS Code",
+  "aliases": ["vs code", "visual studio code", "code"],
+  "channel": "uia_desktop",
+  "url_pattern": null,
+  "lifecycle": {
+    "launch": "open_installed_app_vscode",
+    "focus": "uia_activate_window",
+    "close": "window_close_prompt_user_if_dirty"
+  },
+  "modules": [
+    {
+      "id": "command_palette",
+      "description": "VS Code command palette input for navigation and read-only commands",
+      "controls": [
+        {
+          "id": "palette_input",
+          "role": "ComboBox",
+          "aria_name": "Type the name of a command to run.",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "sidebar_search",
+      "description": "Explorer and workspace search box",
+      "controls": [
+        {
+          "id": "search_input",
+          "role": "Edit",
+          "aria_name": "Search",
+          "uia_class": null,
+          "selectors": []
+        },
+        {
+          "id": "explorer_tree",
+          "role": "Tree",
+          "aria_name": "Files Explorer",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "editor_reader",
+      "description": "Read-only active editor document surface (no editing or saving)",
+      "controls": [
+        {
+          "id": "editor",
+          "role": "Document",
+          "aria_name": "Editor",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "search_and_select", "verify": "uia_window_or_control_state_changed" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["delete_file", "edit_file", "save_file", "send_email", "send_message", "delete_email"]
+}

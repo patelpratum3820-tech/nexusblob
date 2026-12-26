@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "file_explorer",
+  "display_name": "File Explorer",
+  "aliases": ["explorer", "file manager", "windows explorer"],
+  "channel": "uia_desktop",
+  "url_pattern": null,
+  "lifecycle": {
+    "launch": "open_installed_app_explorer",
+    "focus": "uia_activate_window",
+    "close": "window_close"
+  },
+  "modules": [
+    {
+      "id": "address_bar",
+      "description": "Current folder path bar in File Explorer",
+      "controls": [
+        {
+          "id": "address_input",
+          "role": "Edit",
+          "aria_name": "Address",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "search_box",
+      "description": "Folder search input box",
+      "controls": [
+        {
+          "id": "search_input",
+          "role": "Edit",
+          "aria_name": "Search",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "file_list_reader",
+      "description": "Read-only directory listing view (no deleting, editing, or saving)",
+      "controls": [
+        {
+          "id": "items_view",
+          "role": "List",
+          "aria_name": "Items View",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "search_and_select", "verify": "uia_window_or_control_state_changed" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["delete_file", "edit_file", "save_file", "send_email", "send_message", "delete_email"]
+}

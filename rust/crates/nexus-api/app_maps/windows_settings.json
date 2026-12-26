@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "windows_settings",
+  "display_name": "Windows Settings",
+  "aliases": ["settings", "ms-settings", "system settings"],
+  "channel": "uia_desktop",
+  "url_pattern": null,
+  "lifecycle": {
+    "launch": "open_installed_app_settings",
+    "focus": "uia_activate_window",
+    "close": "window_close"
+  },
+  "modules": [
+    {
+      "id": "search_box",
+      "description": "Main Windows Settings search input",
+      "controls": [
+        {
+          "id": "search_input",
+          "role": "Edit",
+          "aria_name": "Find a setting",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "navigation_pane",
+      "description": "Left-side Settings category navigation pane",
+      "controls": [
+        {
+          "id": "nav_list",
+          "role": "List",
+          "aria_name": "Navigation",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "settings_page_reader",
+      "description": "Read-only active Settings page heading and option labels",
+      "controls": [
+        {
+          "id": "page_heading",
+          "role": "Text",
+          "aria_name": "Settings",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "search_and_select", "verify": "uia_control_present" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]
+}
