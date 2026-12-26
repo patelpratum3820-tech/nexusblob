@@ -193,7 +193,7 @@ mod tests {
         assert!(store
             .update(&LimitUpdateRequest {
                 max_cpu_percent: None,
-                min_ram_gb: Some(0.5),
+                min_ram_gb: Some(-1.0),
                 max_concurrent_tasks: None,
                 mute_resource_notifications: None,
             })

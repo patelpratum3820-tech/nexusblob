@@ -2282,7 +2282,9 @@ impl<'a> TextEntryChannel for LiveTextEntryChannel<'a> {
                 expected_exe: live_window.exe_name.clone(),
                 is_builtin_allowlisted: false,
             };
-            let backend = nexus_computer::Win32InputBackend::new();
+            let backend = nexus_computer::Win32InputBackend::with_emergency_stop(
+                self.computer.emergency_stop.clone(),
+            );
             let dispatch = |cmd: &nexus_computer::InputCommand| -> Result<(), String> {
                 self.computer
                     .engine

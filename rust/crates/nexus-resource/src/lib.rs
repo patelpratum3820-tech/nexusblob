@@ -188,18 +188,19 @@ mod tests {
     fn admission_enforces_hard_boundaries_and_fails_closed() {
         let policy = ResourcePolicy {
             max_cpu_percent: 99.0,    // Must clamp to 80.0
-            min_ram_reserve_gb: 0.5,  // Must clamp to 2.0
+            min_ram_reserve_gb: 0.5,  // Honored (hard 2.0 GB reserve removed per user request)
         };
         assert_eq!(policy.effective_max_cpu(), 80.0);
-        assert_eq!(policy.effective_min_ram(), 2.0);
+        assert_eq!(policy.effective_min_ram(), 0.5);
 
         assert!(check_inference_admission(&sample(40.0, 5.0, true), &policy, None, 0.0).is_ok());
         assert!(check_inference_admission(&sample(85.0, 5.0, true), &policy, None, 0.0).is_err());
-        assert!(check_inference_admission(&sample(30.0, 1.5, true), &policy, None, 0.0).is_err());
+        assert!(check_inference_admission(&sample(30.0, 1.5, true), &policy, None, 0.0).is_ok());
+        assert!(check_inference_admission(&sample(30.0, 0.2, true), &policy, None, 0.0).is_err());
         assert!(check_inference_admission(&sample(30.0, 5.0, false), &policy, None, 0.0).is_err());
 
         // Conservative 85% reclaim credit when switching away from a managed model
-        assert!(check_inference_admission(&sample(30.0, 1.5, true), &policy, None, 1.0).is_ok());
+        assert!(check_inference_admission(&sample(30.0, 0.2, true), &policy, None, 1.0).is_ok());
     }
 
     #[test]

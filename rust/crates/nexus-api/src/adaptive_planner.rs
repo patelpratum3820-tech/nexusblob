@@ -118,6 +118,36 @@ pub fn check_unsupported_or_destructive_goal(goal: &str) -> Option<&'static str>
     None
 }
 
+/// Deterministic detector for standalone save commands (`"save"`, `"save it"`, `"save file"`,
+/// `"save this"`, `"save the file"`, `"save notepad"`). Avoids false positives on
+/// conversational questions like `"how do I save battery"` or `"save money"`.
+pub fn is_save_command(msg: &str) -> bool {
+    let cleaned: String = msg
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+        .collect();
+    let norm = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    matches!(
+        norm.as_str(),
+        "save"
+            | "save it"
+            | "save file"
+            | "save this"
+            | "save the file"
+            | "save notepad"
+            | "save this file"
+            | "save document"
+            | "save the document"
+            | "save now"
+            | "please save"
+            | "please save it"
+            | "please save file"
+            | "please save this"
+    )
+}
+
 // =========================================================================
 // One-Box Natural Language -> Universal Skill Proposal (NO auto-execution)
 // =========================================================================
@@ -712,5 +742,29 @@ mod tests {
         .unwrap();
         assert!(p_sec.refused);
         assert_eq!(p_sec.reason_code.as_deref(), Some("secret_blocked"));
+    }
+
+    #[test]
+    fn save_command_detector_catches_commands_without_false_positives() {
+        for cmd in [
+            "save",
+            "save it",
+            "Save it!",
+            "save file",
+            "save this",
+            "save the file",
+            "save notepad",
+            "please save it",
+        ] {
+            assert!(is_save_command(cmd), "should detect save command: {cmd}");
+        }
+        for benign in [
+            "how do I save battery on windows",
+            "help me save money",
+            "save energy tips",
+            "where are my saved workflows",
+        ] {
+            assert!(!is_save_command(benign), "false positive on: {benign}");
+        }
     }
 }

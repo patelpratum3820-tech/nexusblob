@@ -311,12 +311,37 @@ fn map_key_name_to_vk(key: &str) -> Result<u16, String> {
 }
 
 /// Live Windows `InputBackend` backed by Win32 `SetCursorPos` + `SendInput`.
-#[derive(Debug, Default)]
-pub struct Win32InputBackend;
+#[derive(Default)]
+pub struct Win32InputBackend {
+    emergency_stop: Option<crate::EmergencyStop>,
+}
 
 impl Win32InputBackend {
     pub fn new() -> Self {
-        Self
+        Self { emergency_stop: None }
+    }
+
+    pub fn with_emergency_stop(stop: crate::EmergencyStop) -> Self {
+        Self {
+            emergency_stop: Some(stop),
+        }
+    }
+
+    fn check_stop(&self) -> Result<(), String> {
+        if let Some(ref stop) = self.emergency_stop {
+            if stop.is_stopped() {
+                return Err("Emergency stop triggered mid-typing.".to_string());
+            }
+        }
+        // Physical ESC key (VK_ESCAPE = 0x1B) high bit indicates currently pressed.
+        let esc_down = unsafe { GetAsyncKeyState(0x1B) < 0 };
+        if esc_down {
+            if let Some(ref stop) = self.emergency_stop {
+                stop.trigger();
+            }
+            return Err("Emergency stop (ESC) triggered mid-typing.".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -408,18 +433,24 @@ impl InputBackend for Win32InputBackend {
                 send_inputs(&[mouse_input(MOUSEEVENTF_WHEEL, clamped as u32)])
             }
             InputCommand::TypeText { text } => {
-                // Send one UTF-16 character pair at a time so Windows 11 RichEditD2DPT
-                // (Notepad) never coalesces batched KEYEVENTF_UNICODE events into the last char.
+                // Separate KEYDOWN/KEYUP with conservative spacing (6ms hold, 12ms gap)
+                // so Windows 11 RichEditD2DPT (Notepad) never coalesces KEYEVENTF_UNICODE
+                // events even under CPU load. Check EmergencyStop + physical ESC between chars.
                 for ch in text.encode_utf16() {
+                    self.check_stop()?;
                     if ch == b'\r' as u16 {
                         continue;
                     }
                     if ch == b'\n' as u16 {
-                        send_inputs(&[vk_input(0x0D, false), vk_input(0x0D, true)])?;
+                        send_inputs(&[vk_input(0x0D, false)])?;
+                        std::thread::sleep(std::time::Duration::from_millis(6));
+                        send_inputs(&[vk_input(0x0D, true)])?;
                     } else {
-                        send_inputs(&[unicode_input(ch, false), unicode_input(ch, true)])?;
+                        send_inputs(&[unicode_input(ch, false)])?;
+                        std::thread::sleep(std::time::Duration::from_millis(6));
+                        send_inputs(&[unicode_input(ch, true)])?;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(4));
+                    std::thread::sleep(std::time::Duration::from_millis(12));
                 }
                 Ok(())
             }

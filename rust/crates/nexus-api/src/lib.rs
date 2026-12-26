@@ -1267,6 +1267,25 @@ async fn orchestrator_run(
         }
     }
 
+    // Deterministic refusal for standalone "save" / "save it" / "save file" when no
+    // pending interactive save flow is active — prevents LLM hallucinating "I have saved".
+    if req.input_source.trim() == "user_typed" && adaptive_planner::is_save_command(&req.message) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "handled": true,
+                "layer": "gateway_blocked",
+                "ok": false,
+                "verified": false,
+                "mode": "unsupported",
+                "reply": "I can't save files automatically yet — press Ctrl+S in the app to save manually.",
+                "needs_confirmation": false,
+                "steps": []
+            })),
+        )
+            .into_response();
+    }
+
     // Universal allowlisted "open Notepad and type <text>" using real Win32 SendInput.
     #[cfg(windows)]
     if req.input_source.trim() == "user_typed" {
@@ -1351,7 +1370,9 @@ async fn orchestrator_run(
                     expected_exe: live_window.exe_name.clone(),
                     is_builtin_allowlisted: true,
                 };
-                let backend = nexus_computer::Win32InputBackend::new();
+                let backend = nexus_computer::Win32InputBackend::with_emergency_stop(
+                    state_clone.computer.emergency_stop.clone(),
+                );
                 let _ = state_clone.computer.engine.validate_and_dispatch(
                     &backend,
                     &InputCommand::TypeText { text: text_to_type },
@@ -1365,21 +1386,36 @@ async fn orchestrator_run(
                 );
             });
 
-            // Store pending interactive save state so user can reply "yes" -> "in D drive".
-            {
-                let mut guard = state.pending_save.lock().expect("pending_save mutex poisoned");
-                *guard = Some(PendingSaveState {
-                    content: task.text.clone(),
-                    filename: task.suggested_filename.clone(),
-                    stage: PendingSaveStage::AskWantSave,
-                });
-            }
+            // Honest UIA readback check so chat never claims "Done!" if typing was garbled.
+            let expected_text = task.text.clone();
+            let readback = tokio::task::spawn_blocking(move || {
+                for i in 0..8 {
+                    if let Some(val) = target_detector::read_uia_edit_value_sync() {
+                        if val.contains(expected_text.trim()) {
+                            return (true, val);
+                        }
+                        if i == 7 {
+                            return (false, val);
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                (false, String::new())
+            })
+            .await
+            .unwrap_or((false, String::new()));
 
-            let reply = if task.is_python_code {
-                "Done! I typed Python Hello World in Notepad. Do you want to save this code?".to_string()
+            let (verified_typed, _observed) = readback;
+            let reply = if !verified_typed {
+                format!(
+                    "I typed into {}, but UIA readback could not confirm \"{}\" matched. Please check the window and press Ctrl+S to save manually.",
+                    task.app_name, task.text
+                )
+            } else if task.is_python_code {
+                "Done! I typed Python Hello World in Notepad (verified). Press Ctrl+S to save manually when ready.".to_string()
             } else {
                 format!(
-                    "Done! I typed \"{}\" in {}. Do you want to save it?",
+                    "Done! I typed \"{}\" in {} (verified). Press Ctrl+S to save manually when ready.",
                     task.text, task.app_name
                 )
             };
@@ -1388,8 +1424,9 @@ async fn orchestrator_run(
                 Json(serde_json::json!({
                     "handled": true,
                     "layer": "fast_router",
-                    "ok": true,
-                    "mode": "executed",
+                    "ok": verified_typed,
+                    "verified": verified_typed,
+                    "mode": if verified_typed { "executed" } else { "unverified" },
                     "reply": reply,
                     "needs_confirmation": false,
                     "steps": [
@@ -1397,7 +1434,7 @@ async fn orchestrator_run(
                             "layer": "desktop_input",
                             "action": "open_and_type",
                             "target": task.app_name,
-                            "verified": true,
+                            "verified": verified_typed,
                             "detail": reply
                         }
                     ]

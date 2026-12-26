@@ -15,7 +15,7 @@ use crate::ollama_client::{self, OllamaChatMessage, OllamaChatRequest, OllamaMod
 use serde::{Deserialize, Serialize};
 
 const MIN_ACTION_PARAMS_B: f64 = 3.0;
-const RAM_SAFETY_RESERVE_GB: f64 = nexus_core::HARD_MIN_AVAILABLE_RAM_GB;
+const RAM_SAFETY_RESERVE_GB: f64 = 2.0;
 
 pub fn is_vision_only_model(name: &str) -> bool {
     let n = name.to_ascii_lowercase();

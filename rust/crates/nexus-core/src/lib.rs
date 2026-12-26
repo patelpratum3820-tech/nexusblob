@@ -25,7 +25,7 @@ mod tests {
     #[test]
     fn baseline_safety_constants_match_python_config() {
         assert_eq!(HARD_MAX_CPU_PERCENT, 80.0);
-        assert_eq!(HARD_MIN_AVAILABLE_RAM_GB, 2.0);
+        assert_eq!(HARD_MIN_AVAILABLE_RAM_GB, 0.0);
         assert_eq!(DEFAULT_HOST, "127.0.0.1");
         assert_eq!(DEFAULT_PORT, 8765);
         assert_eq!(PRIMARY_CLOUD_PROVIDER, "gemini");

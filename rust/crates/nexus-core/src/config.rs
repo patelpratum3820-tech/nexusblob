@@ -7,8 +7,8 @@
 /// Non-overridable maximum CPU utilization percentage for inference admission.
 pub const HARD_MAX_CPU_PERCENT: f64 = 80.0;
 
-/// Non-overridable minimum free RAM reserve (GB) for Windows & host responsiveness.
-pub const HARD_MIN_AVAILABLE_RAM_GB: f64 = 2.0;
+/// Non-overridable minimum free RAM reserve (GB) — disabled (0.0 GB) per user request.
+pub const HARD_MIN_AVAILABLE_RAM_GB: f64 = 0.0;
 
 /// Default local loopback bind host.
 pub const DEFAULT_HOST: &str = "127.0.0.1";

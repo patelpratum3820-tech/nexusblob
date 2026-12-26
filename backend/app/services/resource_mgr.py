@@ -196,30 +196,33 @@ class ResourceManager:
                     "Inference rejected to preserve system and Antigravity responsiveness."
                 )
 
-        required_ram = self.effective_min_ram
-        if min_ram_override_gb is not None:
-            required_ram = max(required_ram, float(min_ram_override_gb))
+        # RAM reserve is opt-in only: when the user/config sets no reserve (0.0 GB),
+        # do NOT reject inference for Antigravity/OS priority or model min_ram_override_gb.
+        if self.effective_min_ram > 0.0:
+            required_ram = self.effective_min_ram
+            if min_ram_override_gb is not None:
+                required_ram = max(required_ram, float(min_ram_override_gb))
 
-        conservative_reclaim = max(0.0, float(reclaimable_ram_gb or 0.0)) * 0.85
-        effective_avail_ram = round(float(avail_ram) + conservative_reclaim, 2)
+            conservative_reclaim = max(0.0, float(reclaimable_ram_gb or 0.0)) * 0.85
+            effective_avail_ram = round(float(avail_ram) + conservative_reclaim, 2)
 
-        if effective_avail_ram < required_ram:
-            extra_tip = ""
-            if self.effective_min_ram > HARD_MIN_AVAILABLE_RAM_GB + 0.5:
-                extra_tip = (
-                    f" Tip: lower 'Minimum Guaranteed Free RAM Floor' in Settings from "
-                    f"{self.effective_min_ram} GB back to {HARD_MIN_AVAILABLE_RAM_GB} GB."
+            if effective_avail_ram < required_ram:
+                extra_tip = ""
+                if self.effective_min_ram > HARD_MIN_AVAILABLE_RAM_GB + 0.5:
+                    extra_tip = (
+                        f" Tip: lower 'Minimum Guaranteed Free RAM Floor' in Settings from "
+                        f"{self.effective_min_ram} GB back to {HARD_MIN_AVAILABLE_RAM_GB} GB."
+                    )
+                reclaim_note = (
+                    f" (including ~{conservative_reclaim:.2f} GB projected unload reclaim)"
+                    if conservative_reclaim > 0
+                    else ""
                 )
-            reclaim_note = (
-                f" (including ~{conservative_reclaim:.2f} GB projected unload reclaim)"
-                if conservative_reclaim > 0
-                else ""
-            )
-            return (
-                False,
-                f"Available RAM too low ({avail_ram} GB live{reclaim_note} < reserve {required_ram} GB). "
-                f"Inference rejected to preserve Antigravity & OS priority reserve.{extra_tip}"
-            )
+                return (
+                    False,
+                    f"Available RAM too low ({avail_ram} GB live{reclaim_note} < reserve {required_ram} GB). "
+                    f"Inference rejected.{extra_tip}"
+                )
 
         return True, None
 
