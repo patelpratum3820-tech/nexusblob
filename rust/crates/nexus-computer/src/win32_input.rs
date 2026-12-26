@@ -408,20 +408,20 @@ impl InputBackend for Win32InputBackend {
                 send_inputs(&[mouse_input(MOUSEEVENTF_WHEEL, clamped as u32)])
             }
             InputCommand::TypeText { text } => {
-                let mut events = Vec::with_capacity(text.len() * 2);
+                // Send one UTF-16 character pair at a time so Windows 11 RichEditD2DPT
+                // (Notepad) never coalesces batched KEYEVENTF_UNICODE events into the last char.
                 for ch in text.encode_utf16() {
                     if ch == b'\r' as u16 {
                         continue;
                     }
                     if ch == b'\n' as u16 {
-                        events.push(vk_input(0x0D, false));
-                        events.push(vk_input(0x0D, true));
+                        send_inputs(&[vk_input(0x0D, false), vk_input(0x0D, true)])?;
                     } else {
-                        events.push(unicode_input(ch, false));
-                        events.push(unicode_input(ch, true));
+                        send_inputs(&[unicode_input(ch, false), unicode_input(ch, true)])?;
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(4));
                 }
-                send_inputs(&events)
+                Ok(())
             }
             InputCommand::Hotkey { keys } => {
                 if keys.is_empty() {

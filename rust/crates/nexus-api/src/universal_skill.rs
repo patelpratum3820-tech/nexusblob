@@ -1692,6 +1692,649 @@ mod tests {
         );
         assert!(!untrusted.ok && untrusted.blocked);
     }
+
+    // --- Unit tests for universal `text_entry` ---
+
+    struct MockTextEntry {
+        fg_ok: bool,
+        edit_found: bool,
+        buffer: std::cell::RefCell<String>,
+        cleared: Cell<bool>,
+        typed_count: Cell<usize>,
+        dispatched_save: Cell<bool>,
+        readback_override: Option<String>,
+    }
+
+    impl TextEntryChannel for MockTextEntry {
+        fn verify_foreground_window(&self, _profile: &AppProfile) -> Result<(), String> {
+            if self.fg_ok {
+                Ok(())
+            } else {
+                Err("Wrong foreground window.".into())
+            }
+        }
+        fn find_edit_field(&self, _profile: &AppProfile) -> Result<UiElement, String> {
+            if self.edit_found {
+                Ok(UiElement {
+                    id: "mock_doc".into(),
+                    role: "Document".into(),
+                    name: "Text editor".into(),
+                    x: 200,
+                    y: 200,
+                    width: 400,
+                    height: 300,
+                    enabled: true,
+                    source: ObservationSource::UiAutomation,
+                })
+            } else {
+                Err("No edit control found.".into())
+            }
+        }
+        fn focus_and_type(
+            &self,
+            _field: &UiElement,
+            text: &str,
+            clear_first: bool,
+        ) -> Result<(), String> {
+            if clear_first {
+                self.cleared.set(true);
+                self.buffer.borrow_mut().clear();
+            }
+            self.typed_count.set(self.typed_count.get() + 1);
+            self.buffer.borrow_mut().push_str(text);
+            Ok(())
+        }
+        fn read_edit_value(&self) -> Option<String> {
+            if let Some(ref ov) = self.readback_override {
+                return Some(ov.clone());
+            }
+            Some(self.buffer.borrow().clone())
+        }
+        fn poll_delay(&self) {}
+    }
+
+    #[test]
+    fn text_entry_validates_bounds_controls_secrets_guards_and_readback() {
+        let notepad = crate::app_profiles::notepad_profile();
+        let chrome = crate::app_profiles::chrome_profile();
+
+        // 1. Valid in-buffer typing + UIA readback verification succeeds.
+        let ch = MockTextEntry {
+            fg_ok: true,
+            edit_found: true,
+            buffer: std::cell::RefCell::new(String::new()),
+            cleared: Cell::new(false),
+            typed_count: Cell::new(0),
+            dispatched_save: Cell::new(false),
+            readback_override: None,
+        };
+        let ok = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: "Hello from NexusBlob".into(),
+                clear_first: true,
+                input_source: "user_typed".into(),
+            },
+            &notepad,
+            &ch,
+            || false,
+        );
+        assert!(ok.ok && ok.verified && !ok.blocked);
+        assert!(ch.cleared.get());
+        assert!(!ch.dispatched_save.get());
+        assert_eq!(ok.chars_entered, 20);
+
+        // 2. Rejects oversized text (> MAX_TEXT_ENTRY_CHARS).
+        let too_long = "a".repeat(MAX_TEXT_ENTRY_CHARS + 1);
+        let r_len = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: too_long,
+                clear_first: false,
+                input_source: "user_typed".into(),
+            },
+            &notepad,
+            &ch,
+            || false,
+        );
+        assert!(!r_len.ok && r_len.blocked);
+
+        // 3. Rejects non-printable control characters (\0, \x1b).
+        for bad in ["hello\0world", "hello\x1b[2Jworld"] {
+            let r_ctl = run_text_entry(
+                &TextEntryRequest {
+                    app_id: "notepad".into(),
+                    text: bad.into(),
+                    clear_first: false,
+                    input_source: "user_typed".into(),
+                },
+                &notepad,
+                &ch,
+                || false,
+            );
+            assert!(!r_ctl.ok && r_ctl.blocked, "control chars must be blocked");
+        }
+
+        // 4. Rejects secret / credential-like strings.
+        let r_sec = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: "my key is sk-1234567890abcdef".into(),
+                clear_first: false,
+                input_source: "user_typed".into(),
+            },
+            &notepad,
+            &ch,
+            || false,
+        );
+        assert!(!r_sec.ok && r_sec.blocked);
+
+        // 5. Wrong foreground window fails BEFORE clear_first or typing.
+        let ch_wrong_fg = MockTextEntry {
+            fg_ok: false,
+            edit_found: true,
+            buffer: std::cell::RefCell::new("KEEP ME".into()),
+            cleared: Cell::new(false),
+            typed_count: Cell::new(0),
+            dispatched_save: Cell::new(false),
+            readback_override: None,
+        };
+        let r_fg = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: "overwrite".into(),
+                clear_first: true,
+                input_source: "user_typed".into(),
+            },
+            &notepad,
+            &ch_wrong_fg,
+            || false,
+        );
+        assert!(!r_fg.ok && !ch_wrong_fg.cleared.get());
+        assert_eq!(ch_wrong_fg.buffer.borrow().as_str(), "KEEP ME");
+
+        // 6. Missing edit control fails BEFORE clear_first or typing.
+        let ch_no_edit = MockTextEntry {
+            fg_ok: true,
+            edit_found: false,
+            buffer: std::cell::RefCell::new("KEEP ME".into()),
+            cleared: Cell::new(false),
+            typed_count: Cell::new(0),
+            dispatched_save: Cell::new(false),
+            readback_override: None,
+        };
+        let r_ed = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: "hello".into(),
+                clear_first: true,
+                input_source: "user_typed".into(),
+            },
+            &notepad,
+            &ch_no_edit,
+            || false,
+        );
+        assert!(!r_ed.ok && !ch_no_edit.cleared.get());
+
+        // 7. Unsupported profile (chrome) fails honestly.
+        let r_cap = run_text_entry(
+            &TextEntryRequest {
+                app_id: "chrome".into(),
+                text: "hello".into(),
+                clear_first: false,
+                input_source: "user_typed".into(),
+            },
+            &chrome,
+            &ch,
+            || false,
+        );
+        assert!(!r_cap.ok);
+
+        // 8. Untrusted input_source blocked by safety_gateway.
+        let r_untrusted = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: "hello".into(),
+                clear_first: false,
+                input_source: "untrusted_browser_dom".into(),
+                },
+            &notepad,
+            &ch,
+            || false,
+        );
+        assert!(!r_untrusted.ok && r_untrusted.blocked);
+
+        // 9. Emergency stop halts immediately.
+        let r_stop = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: "hello".into(),
+                clear_first: false,
+                input_source: "user_typed".into(),
+            },
+            &notepad,
+            &ch,
+            || true,
+        );
+        assert!(!r_stop.ok);
+
+        // 10. UIA readback mismatch honestly reports verified=false.
+        let ch_mismatch = MockTextEntry {
+            fg_ok: true,
+            edit_found: true,
+            buffer: std::cell::RefCell::new(String::new()),
+            cleared: Cell::new(false),
+            typed_count: Cell::new(0),
+            dispatched_save: Cell::new(false),
+            readback_override: Some("something completely different".into()),
+        };
+        let r_mis = run_text_entry(
+            &TextEntryRequest {
+                app_id: "notepad".into(),
+                text: "expected text".into(),
+                clear_first: false,
+                input_source: "user_typed".into(),
+            },
+            &notepad,
+            &ch_mismatch,
+            || false,
+        );
+        assert!(!r_mis.ok && !r_mis.verified);
+    }
+}
+
+// =========================================================================
+// Universal Skill: `text_entry` (Strict In-Buffer UIA Typing)
+// =========================================================================
+
+pub const MAX_TEXT_ENTRY_CHARS: usize = 500;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TextEntryRequest {
+    pub app_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub clear_first: bool,
+    #[serde(default = "default_user_typed")]
+    pub input_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TextEntryReport {
+    pub ok: bool,
+    pub verified: bool,
+    pub blocked: bool,
+    pub app_id: String,
+    pub chars_entered: usize,
+    pub detail: String,
+    pub steps: Vec<SkillStepTrace>,
+}
+
+/// Validate text strictly before typing:
+/// - non-empty and `<= MAX_TEXT_ENTRY_CHARS`
+/// - NO non-printable control characters (`\0`, `\x1b`, etc.)
+/// - NO secret / credential-like strings (reuses `learning_lab::redact_text`)
+pub fn validate_text_entry_content(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("Text entry content cannot be empty.".into());
+    }
+    if text.chars().count() > MAX_TEXT_ENTRY_CHARS {
+        return Err(format!(
+            "Text entry exceeds maximum allowed length of {MAX_TEXT_ENTRY_CHARS} characters."
+        ));
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err("Text entry contains disallowed non-printable control characters.".into());
+    }
+    let (_redacted, count) = crate::learning_lab::redact_text(text);
+    if count > 0 {
+        return Err("Text entry blocked: content resembles a secret or credential.".into());
+    }
+    Ok(text.to_string())
+}
+
+pub trait TextEntryChannel {
+    fn verify_foreground_window(&self, profile: &AppProfile) -> Result<(), String>;
+    fn find_edit_field(&self, profile: &AppProfile) -> Result<UiElement, String>;
+    /// Must NEVER dispatch save shortcuts (`Ctrl+S`).
+    fn focus_and_type(
+        &self,
+        field: &UiElement,
+        text: &str,
+        clear_first: bool,
+    ) -> Result<(), String>;
+    fn read_edit_value(&self) -> Option<String>;
+    fn poll_delay(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// Execute the universal `text_entry` skill with strict in-buffer safety and UIA verification.
+pub fn run_text_entry<C: TextEntryChannel, F: Fn() -> bool>(
+    req: &TextEntryRequest,
+    profile: &AppProfile,
+    channel: &C,
+    is_stopped: F,
+) -> TextEntryReport {
+    let mut steps = Vec::new();
+    let fail = |blocked: bool, detail: String, steps: Vec<SkillStepTrace>| TextEntryReport {
+        ok: false,
+        verified: false,
+        blocked,
+        app_id: profile.id.clone(),
+        chars_entered: 0,
+        detail,
+        steps,
+    };
+
+    if is_stopped() {
+        steps.push(SkillStepTrace {
+            step_number: 1,
+            step: "pre_check".into(),
+            status: "stopped".into(),
+            detail: "Emergency stop is active.".into(),
+            elapsed_ms: 0,
+        });
+        return fail(false, "Emergency stop is active.".into(), steps);
+    }
+    if !profile.supports(&AppCapability::TextEntry) {
+        let msg = format!(
+            "Profile '{}' does not support the text_entry skill.",
+            profile.display_name
+        );
+        return fail(false, msg, steps);
+    }
+
+    let gw = evaluate_action(&ActionEvaluationRequest {
+        input_source: req.input_source.clone(),
+        user_task: format!("type text in {}", profile.id),
+        intended_operation: "type_text".into(),
+        target_label: profile.id.clone(),
+        target_object: profile.id.clone(),
+        explicit_fresh_approval: false,
+    });
+    if gw.decision == "block" {
+        steps.push(SkillStepTrace {
+            step_number: 1,
+            step: "safety_gateway".into(),
+            status: "blocked".into(),
+            detail: gw.reason.clone(),
+            elapsed_ms: 0,
+        });
+        return fail(true, gw.reason, steps);
+    }
+
+    if let Some(reason) = crate::adaptive_planner::check_unsupported_or_destructive_goal(&req.text) {
+        if reason == "delete_file" || reason == "edit_file" {
+            let msg = format!("Text entry blocked by destructive-action guard ({reason}).");
+            steps.push(SkillStepTrace {
+                step_number: 1,
+                step: "safety_gateway".into(),
+                status: "blocked".into(),
+                detail: msg.clone(),
+                elapsed_ms: 0,
+            });
+            return fail(true, msg, steps);
+        }
+    }
+
+    let clean_text = match validate_text_entry_content(&req.text) {
+        Ok(t) => t,
+        Err(e) => {
+            steps.push(SkillStepTrace {
+                step_number: 1,
+                step: "validate_content".into(),
+                status: "blocked".into(),
+                detail: e.clone(),
+                elapsed_ms: 0,
+            });
+            return fail(true, e, steps);
+        }
+    };
+
+    // Guard 1: Foreground window MUST match target profile before touching UI or clearing buffer.
+    let t1 = Instant::now();
+    if let Err(e) = channel.verify_foreground_window(profile) {
+        steps.push(SkillStepTrace {
+            step_number: 1,
+            step: "verify_foreground".into(),
+            status: "failed".into(),
+            detail: e.clone(),
+            elapsed_ms: t1.elapsed().as_millis() as u64,
+        });
+        return fail(false, e, steps);
+    }
+    steps.push(SkillStepTrace {
+        step_number: 1,
+        step: "verify_foreground".into(),
+        status: "succeeded".into(),
+        detail: format!("Active window matched '{}'.", profile.display_name),
+        elapsed_ms: t1.elapsed().as_millis() as u64,
+    });
+
+    // Guard 2: Locate target Edit/Document control via UIA BEFORE clear_first or typing.
+    let t2 = Instant::now();
+    let edit_field = match channel.find_edit_field(profile) {
+        Ok(el) => el,
+        Err(e) => {
+            steps.push(SkillStepTrace {
+                step_number: 2,
+                step: "find_edit_field".into(),
+                status: "failed".into(),
+                detail: e.clone(),
+                elapsed_ms: t2.elapsed().as_millis() as u64,
+            });
+            return fail(false, e, steps);
+        }
+    };
+    steps.push(SkillStepTrace {
+        step_number: 2,
+        step: "find_edit_field".into(),
+        status: "succeeded".into(),
+        detail: format!("Located UIA {} control.", edit_field.role),
+        elapsed_ms: t2.elapsed().as_millis() as u64,
+    });
+
+    if is_stopped() {
+        steps.push(SkillStepTrace {
+            step_number: 3,
+            step: "type_text".into(),
+            status: "stopped".into(),
+            detail: "Emergency stop triggered before typing.".into(),
+            elapsed_ms: 0,
+        });
+        return fail(false, "Emergency stop triggered before typing.".into(), steps);
+    }
+
+    // Strict in-buffer typing (never dispatches Ctrl+S).
+    let t3 = Instant::now();
+    if let Err(e) = channel.focus_and_type(&edit_field, &clean_text, req.clear_first) {
+        steps.push(SkillStepTrace {
+            step_number: 3,
+            step: "type_text".into(),
+            status: "failed".into(),
+            detail: e.clone(),
+            elapsed_ms: t3.elapsed().as_millis() as u64,
+        });
+        return fail(false, e, steps);
+    }
+    let chars_entered = clean_text.chars().count();
+    steps.push(SkillStepTrace {
+        step_number: 3,
+        step: "type_text".into(),
+        status: "succeeded".into(),
+        detail: format!("Entered {chars_entered} chars into buffer (no save shortcut)."),
+        elapsed_ms: t3.elapsed().as_millis() as u64,
+    });
+
+    // Bounded UIA postcondition poll (~1.5s max: 6 attempts x 250ms).
+    let t4 = Instant::now();
+    let needle = clean_text.trim();
+    let mut verified = false;
+    for attempt in 0..6 {
+        if let Some(val) = channel.read_edit_value() {
+            if val.contains(needle) {
+                verified = true;
+                break;
+            }
+        }
+        if attempt < 5 {
+            channel.poll_delay();
+        }
+    }
+    steps.push(SkillStepTrace {
+        step_number: 4,
+        step: "verify_state".into(),
+        status: if verified { "succeeded" } else { "failed" }.into(),
+        detail: if verified {
+            "UIA readback confirmed entered text is present.".into()
+        } else {
+            "UIA readback did not observe entered text within poll window.".into()
+        },
+        elapsed_ms: t4.elapsed().as_millis() as u64,
+    });
+
+    TextEntryReport {
+        ok: verified,
+        verified,
+        blocked: false,
+        app_id: profile.id.clone(),
+        chars_entered,
+        detail: if verified {
+            "Text entry verified via UIA readback.".into()
+        } else {
+            "Text dispatched but UIA readback verification failed.".into()
+        },
+        steps,
+    }
+}
+
+/// Live Windows UIA channel for `text_entry` (strictly in-buffer; never sends `Ctrl+S`).
+pub struct LiveTextEntryChannel<'a> {
+    pub computer: &'a crate::ComputerControlState,
+}
+
+impl<'a> TextEntryChannel for LiveTextEntryChannel<'a> {
+    fn verify_foreground_window(&self, profile: &AppProfile) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let live = nexus_computer::capture_foreground_window()
+                .map_err(|e| format!("Could not inspect foreground window: {e}"))?;
+            if live.blocked {
+                return Err("Foreground window is protected.".into());
+            }
+            let title_low = live.title.to_ascii_lowercase();
+            let exe_low = live.exe_name.to_ascii_lowercase();
+            let matched = profile.window_hints.iter().any(|h| {
+                let needle = h.to_ascii_lowercase();
+                title_low.contains(&needle) || exe_low.contains(&needle)
+            });
+            if matched {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Active window '{}' ({}) does not match '{}'.",
+                    live.title, live.exe_name, profile.display_name
+                ))
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = profile;
+            Err("Live text_entry requires Windows.".into())
+        }
+    }
+
+    fn find_edit_field(&self, _profile: &AppProfile) -> Result<UiElement, String> {
+        crate::target_detector::find_uia_edit_control_sync()
+            .ok_or_else(|| "No visible enabled UIA Edit/Document control found in foreground window.".into())
+    }
+
+    fn focus_and_type(
+        &self,
+        field: &UiElement,
+        text: &str,
+        clear_first: bool,
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+            if !self.computer.enabled.load(Ordering::SeqCst)
+                || self.computer.emergency_stop.is_stopped()
+            {
+                return Err("Computer control is disabled or emergency-stopped.".into());
+            }
+            let unlocked = nexus_computer::is_desktop_unlocked();
+            let live_window = nexus_computer::capture_foreground_window()
+                .map_err(|e| format!("Could not inspect foreground window: {e}"))?;
+            if live_window.blocked {
+                return Err("Foreground window is protected.".into());
+            }
+            self.computer
+                .session_gate
+                .approve_for_session(&live_window.exe_name);
+            let bound = nexus_computer::BoundTargetWindow {
+                expected_hwnd: live_window.hwnd,
+                expected_pid: live_window.pid,
+                expected_exe: live_window.exe_name.clone(),
+                is_builtin_allowlisted: false,
+            };
+            let backend = nexus_computer::Win32InputBackend::new();
+            let dispatch = |cmd: &nexus_computer::InputCommand| -> Result<(), String> {
+                self.computer
+                    .engine
+                    .validate_and_dispatch(
+                        &backend,
+                        cmd,
+                        &bound,
+                        &live_window,
+                        &self.computer.emergency_stop,
+                        &self.computer.session_gate,
+                        unlocked,
+                        false,
+                        "",
+                    )
+                    .map_err(|e| format!("Input rejected: {e:?}"))
+            };
+
+            // 1. Focus the located UIA Edit/Document control.
+            dispatch(&nexus_computer::InputCommand::MouseClick {
+                x: field.x,
+                y: field.y,
+                button: nexus_computer::MouseButton::Left,
+            })?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+
+            // 2. Optional clear_first (runs ONLY after foreground + UIA focus succeeded).
+            if clear_first {
+                dispatch(&nexus_computer::InputCommand::Hotkey {
+                    keys: vec!["ctrl".into(), "a".into()],
+                })?;
+                dispatch(&nexus_computer::InputCommand::Hotkey {
+                    keys: vec!["backspace".into()],
+                })?;
+            }
+
+            // 3. Strict in-buffer typing via bound Win32 SendInput; NEVER sends Ctrl+S.
+            dispatch(&nexus_computer::InputCommand::TypeText {
+                text: text.to_string(),
+            })?;
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (field, text, clear_first);
+            Err("Live text_entry requires Windows.".into())
+        }
+    }
+
+    fn read_edit_value(&self) -> Option<String> {
+        crate::target_detector::read_uia_edit_value_sync()
+    }
 }
 
 // =========================================================================

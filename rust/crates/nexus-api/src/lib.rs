@@ -4724,6 +4724,48 @@ async fn skill_tab_management_handler(
     (status, Json(rep)).into_response()
 }
 
+async fn skill_text_entry_handler(
+    State(state): State<AppState>,
+    Json(req): Json<universal_skill::TextEntryRequest>,
+) -> Response {
+    let Some(profile) = app_profiles::resolve_profile(&req.app_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "error": format!("Unsupported app_id '{}'.", req.app_id)
+            })),
+        )
+            .into_response();
+    };
+    let stop_flag = state.computer.emergency_stop.clone();
+    let computer = state.computer.clone();
+    let rep = match tokio::task::spawn_blocking(move || {
+        let ch = universal_skill::LiveTextEntryChannel {
+            computer: &computer,
+        };
+        universal_skill::run_text_entry(&req, &profile, &ch, move || stop_flag.is_stopped())
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": format!("Task join failed: {e}") })),
+            )
+                .into_response();
+        }
+    };
+    let status = if rep.blocked {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(rep)).into_response()
+}
+
 /// Thin HTTP handler delegating to `universal_skill` + declarative `app_profiles`.
 async fn skill_search_and_select_handler(
     State(state): State<AppState>,
@@ -5551,6 +5593,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
         .route("/api/skills/url-navigation", post(skill_url_navigation_handler))
         .route("/api/skills/tab-management", post(skill_tab_management_handler))
+        .route("/api/skills/text-entry", post(skill_text_entry_handler))
         .route("/api/planner/eval-baseline", get(planner_eval_baseline_handler))
         .route("/api/planner/eval-live", get(planner_eval_live_handler))
         .route("/api/planner/eval-generalization", get(planner_eval_generalization_handler))

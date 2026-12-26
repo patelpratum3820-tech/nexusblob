@@ -344,6 +344,168 @@ pub fn snapshot_uia_controls_sync(_max_items: usize) -> Option<(String, Vec<crat
     None
 }
 
+/// Locate the focused or first visible, enabled `Edit` or `Document` control in the
+/// active foreground window (supports Windows 11 Notepad's `Document` / `RichEditD2DPT`).
+/// Passing `target_hwnd` anchors UIA directly on the verified foreground window with zero
+/// `Add-Type` compilation overhead.
+#[cfg(windows)]
+pub fn find_uia_edit_control_sync() -> Option<crate::universal_skill::UiElement> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let fg_hwnd = nexus_computer::capture_foreground_window()
+        .ok()
+        .map(|w| w.hwnd)
+        .unwrap_or(0);
+
+    let ps = r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$win = $null
+if ($env:NEXUS_UIA_HWND -and $env:NEXUS_UIA_HWND -ne '0') {
+    try { $win = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][Int64]$env:NEXUS_UIA_HWND) } catch {}
+}
+if ($null -eq $win) {
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $focused) { exit 0 }
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $win = $focused
+    for ($i = 0; $i -lt 12; $i++) {
+        $parent = $walker.GetParent($win)
+        if ($null -eq $parent -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+        $win = $parent
+    }
+}
+function Emit-El($el) {
+    $r = $el.Current.BoundingRectangle
+    if ($r.Width -le 0 -or $r.Height -le 0) { return $false }
+    $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+    $obj = [pscustomobject]@{
+        role = $ct
+        name = ([string]$el.Current.Name).Trim()
+        x = [int][Math]::Round($r.X + $r.Width / 2)
+        y = [int][Math]::Round($r.Y + $r.Height / 2)
+        width = [int][Math]::Round($r.Width)
+        height = [int][Math]::Round($r.Height)
+    }
+    [Console]::Out.WriteLine(($obj | ConvertTo-Json -Compress))
+    return $true
+}
+$condDoc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+$condEdit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+$orCond = New-Object System.Windows.Automation.OrCondition($condDoc, $condEdit)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+foreach ($el in $all) {
+    try {
+        if (-not $el.Current.IsEnabled -or $el.Current.IsOffscreen) { continue }
+        if (Emit-El $el) { exit 0 }
+    } catch {}
+}
+"#;
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .env("NEXUS_UIA_HWND", fg_hwnd.to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&trimmed).ok()?;
+    Some(crate::universal_skill::UiElement {
+        id: "uia_edit_0".into(),
+        role: v.get("role").and_then(|x| x.as_str()).unwrap_or("Edit").into(),
+        name: v.get("name").and_then(|x| x.as_str()).unwrap_or("").into(),
+        x: v.get("x").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        y: v.get("y").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        width: v.get("width").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        height: v.get("height").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+        enabled: true,
+        source: crate::universal_skill::ObservationSource::UiAutomation,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn find_uia_edit_control_sync() -> Option<crate::universal_skill::UiElement> {
+    None
+}
+
+/// Read back the current text inside the active foreground window's `Document` / `Edit` control
+/// via UIA `TextPattern` (Windows 11 Notepad) or `ValuePattern` (classic edit controls).
+#[cfg(windows)]
+pub fn read_uia_edit_value_sync() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let fg_hwnd = nexus_computer::capture_foreground_window()
+        .ok()
+        .map(|w| w.hwnd)
+        .unwrap_or(0);
+
+    let ps = r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+function Try-Read($el) {
+    $vpat = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpat)) {
+        $val = $vpat.Current.Value
+        if ($null -ne $val) { return [string]$val }
+    }
+    $pat = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pat)) {
+        $txt = $pat.DocumentRange.GetText(-1)
+        if ($null -ne $txt) { return [string]$txt }
+    }
+    return $null
+}
+$win = $null
+if ($env:NEXUS_UIA_HWND -and $env:NEXUS_UIA_HWND -ne '0') {
+    try { $win = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][Int64]$env:NEXUS_UIA_HWND) } catch {}
+}
+if ($null -eq $win) {
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $focused) { exit 0 }
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $win = $focused
+    for ($i = 0; $i -lt 12; $i++) {
+        $parent = $walker.GetParent($win)
+        if ($null -eq $parent -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+        $win = $parent
+    }
+}
+$condDoc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+$condEdit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+$orCond = New-Object System.Windows.Automation.OrCondition($condDoc, $condEdit)
+$all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+foreach ($el in $all) {
+    try {
+        if (-not $el.Current.IsEnabled -or $el.Current.IsOffscreen) { continue }
+        $r = Try-Read $el
+        if ($null -ne $r) { [Console]::Out.Write($r); exit 0 }
+    } catch {}
+}
+"#;
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .env("NEXUS_UIA_HWND", fg_hwnd.to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+#[cfg(not(windows))]
+pub fn read_uia_edit_value_sync() -> Option<String> {
+    None
+}
+
 /// Return a compact, untrusted-tagged snapshot of visible interactive elements
 /// (Windows UI Automation first, offline Windows OCR fallback).
 pub async fn snapshot_ui_elements(max_items: usize) -> crate::universal_skill::ElementSnapshot {
