@@ -34,6 +34,10 @@ pub struct DetectedTarget {
 /// Uses a bounded read-only PowerShell UIAutomationClient call with zero shell interpolation.
 #[cfg(windows)]
 pub fn find_via_ui_automation(target_name: &str) -> Option<(String, i32, i32, i32, i32)> {
+    match crate::uia_native::find_via_ui_automation(target_name) {
+        Ok(res) => return res,
+        Err(_e) => {}
+    }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -199,6 +203,10 @@ fn find_best_ocr_box(
 /// matching `query` or `alt` anywhere inside the active window (not capped to top 45).
 #[cfg(windows)]
 pub fn verify_uia_control_present(query: &str, alt: &str) -> Option<(String, String)> {
+    match crate::uia_native::verify_uia_control_present(query, alt) {
+        Ok(res) => return res,
+        Err(_e) => {}
+    }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -261,6 +269,10 @@ pub fn verify_uia_control_present(_query: &str, _alt: &str) -> Option<(String, S
 /// enabled interactive controls (never sends input, uses zero shell interpolation).
 #[cfg(windows)]
 pub fn snapshot_uia_controls_sync(max_items: usize) -> Option<(String, Vec<crate::universal_skill::UiElement>)> {
+    match crate::uia_native::snapshot_uia_controls_sync(max_items) {
+        Ok(res) => return res,
+        Err(_e) => {}
+    }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -350,6 +362,10 @@ pub fn snapshot_uia_controls_sync(_max_items: usize) -> Option<(String, Vec<crat
 /// `Add-Type` compilation overhead.
 #[cfg(windows)]
 pub fn find_uia_edit_control_sync() -> Option<crate::universal_skill::UiElement> {
+    match crate::uia_native::find_uia_edit_control_sync() {
+        Ok(res) => return res,
+        Err(_e) => {}
+    }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -438,6 +454,10 @@ pub fn find_uia_edit_control_sync() -> Option<crate::universal_skill::UiElement>
 /// via UIA `TextPattern` (Windows 11 Notepad) or `ValuePattern` (classic edit controls).
 #[cfg(windows)]
 pub fn read_uia_edit_value_sync() -> Option<String> {
+    match crate::uia_native::read_uia_edit_value_sync() {
+        Ok(res) => return res,
+        Err(_e) => {}
+    }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

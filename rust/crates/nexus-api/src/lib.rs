@@ -33,6 +33,7 @@ pub mod recovery;
 pub mod resources_limits;
 pub mod safety_gateway;
 pub mod target_detector;
+pub mod uia_native;
 pub mod universal_skill;
 pub mod verifier;
 pub mod voice_api;
