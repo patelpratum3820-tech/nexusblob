@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "notepad",
+  "display_name": "Notepad",
+  "aliases": ["notpad", "nodepad", "text editor"],
+  "channel": "uia_desktop",
+  "url_pattern": null,
+  "lifecycle": {
+    "launch": "open_installed_app_notepad",
+    "focus": "uia_activate_window",
+    "close": "window_close_prompt_user_if_dirty"
+  },
+  "modules": [
+    {
+      "id": "document_buffer",
+      "description": "Main in-memory text editing surface (no automatic save)",
+      "controls": [
+        {
+          "id": "editor",
+          "role": "Document",
+          "aria_name": "Text editor",
+          "uia_class": "RichEditD2DPT",
+          "selectors": []
+        }
+      ]
+    },
+    {
+      "id": "tab_bar",
+      "description": "Windows 11 Notepad tab strip",
+      "controls": [
+        {
+          "id": "new_tab_button",
+          "role": "Button",
+          "aria_name": "Add new tab",
+          "uia_class": null,
+          "selectors": []
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "text_entry", "verify": "uia_value_or_text_pattern_readback" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["save_file", "delete_file", "edit_file", "send_email", "send_message", "delete_email"]
+}

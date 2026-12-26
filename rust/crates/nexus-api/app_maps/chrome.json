@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "chrome",
+  "display_name": "Google Chrome",
+  "aliases": ["google chrome", "browser"],
+  "channel": "browser_cdp",
+  "url_pattern": "https://",
+  "lifecycle": {
+    "launch": "open_chrome_loopback_cdp",
+    "focus": "cdp_activate_tab",
+    "close": "cdp_close_tab"
+  },
+  "modules": [
+    {
+      "id": "address_bar",
+      "description": "Validated http/https URL navigation",
+      "controls": [
+        {
+          "id": "omnibox",
+          "role": "combobox",
+          "aria_name": "Address and search bar",
+          "uia_class": null,
+          "selectors": ["[role=\"combobox\"][aria-label*=\"Address\"]", "textarea[name=\"q\"]", "input[name=\"q\"]"]
+        }
+      ]
+    },
+    {
+      "id": "tab_strip",
+      "description": "List, open, switch, and close browser tabs via loopback CDP",
+      "controls": [
+        {
+          "id": "tab_list",
+          "role": "tablist",
+          "aria_name": "Tabs",
+          "uia_class": null,
+          "selectors": ["[role=\"tablist\"]", "[role=\"tab\"]"]
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "url_navigation", "verify": "cdp_tab_url_matches_target" },
+    { "skill": "tab_management", "verify": "cdp_tab_list_reconciled" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]
+}

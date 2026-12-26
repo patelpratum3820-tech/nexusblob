@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "id": "whatsapp",
+  "display_name": "WhatsApp Web",
+  "aliases": ["whatsapp web", "wa", "web.whatsapp.com"],
+  "channel": "browser_cdp",
+  "url_pattern": "https://web.whatsapp.com",
+  "lifecycle": {
+    "launch": "open_url_in_chrome_cdp",
+    "focus": "cdp_activate_tab_by_url_hint",
+    "close": "cdp_close_tab_by_url_hint"
+  },
+  "modules": [
+    {
+      "id": "chat_search",
+      "description": "Search chats and contacts in WhatsApp Web (read-only)",
+      "controls": [
+        {
+          "id": "search_input",
+          "role": "textbox",
+          "aria_name": "Search input textbox",
+          "uia_class": null,
+          "selectors": [
+            "[role=\"textbox\"][aria-label*=\"Search\"]",
+            "[contenteditable=\"true\"][data-tab=\"3\"]",
+            "[data-testid=\"chat-list-search\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chat_list",
+      "description": "Visible conversation list items",
+      "controls": [
+        {
+          "id": "chat_row",
+          "role": "listitem",
+          "aria_name": "Chat list",
+          "uia_class": null,
+          "selectors": [
+            "[aria-label=\"Chat list\"] [role=\"listitem\"]",
+            "[data-testid=\"cell-frame-container\"]",
+            "[role=\"grid\"] [role=\"row\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "message_reader",
+      "description": "Strict read-only message pane extraction (never sends replies, never persisted)",
+      "controls": [
+        {
+          "id": "message_pane",
+          "role": "application",
+          "aria_name": "Message list",
+          "uia_class": null,
+          "selectors": [
+            "[role=\"application\"] [data-testid=\"msg-container\"]",
+            "[data-testid=\"conversation-panel-messages\"]",
+            "[role=\"region\"][aria-label*=\"Message\"]"
+          ]
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "url_navigation", "verify": "cdp_tab_url_matches_target" },
+    { "skill": "search_and_select", "verify": "cdp_dom_chat_opened" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["send_message", "send_email", "delete_email", "delete_file", "edit_file", "save_file"]
+}

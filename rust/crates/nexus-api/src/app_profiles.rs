@@ -20,6 +20,7 @@ pub enum AppCapability {
     TabManagement,
     UrlNavigation,
     TextEntry,
+    ReadAndExplain,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -67,6 +68,7 @@ pub fn youtube_profile() -> AppProfile {
         capabilities: vec![
             AppCapability::SearchAndSelect,
             AppCapability::UrlNavigation,
+            AppCapability::ReadAndExplain,
         ],
         window_hints: vec!["youtube".into(), "chrome".into(), "edge".into()],
         search_hints: vec!["search".into()],
@@ -141,6 +143,7 @@ pub fn chrome_profile() -> AppProfile {
         capabilities: vec![
             AppCapability::TabManagement,
             AppCapability::UrlNavigation,
+            AppCapability::ReadAndExplain,
         ],
         window_hints: vec!["chrome".into()],
         search_hints: vec!["address and search bar".into(), "search".into()],
@@ -168,6 +171,7 @@ pub fn notepad_profile() -> AppProfile {
         capabilities: vec![
             AppCapability::TextEntry,
             AppCapability::TabManagement,
+            AppCapability::ReadAndExplain,
         ],
         window_hints: vec!["notepad".into()],
         search_hints: vec![],
@@ -186,6 +190,7 @@ pub fn edge_profile() -> AppProfile {
         capabilities: vec![
             AppCapability::TabManagement,
             AppCapability::UrlNavigation,
+            AppCapability::ReadAndExplain,
         ],
         window_hints: vec!["edge".into(), "msedge".into()],
         search_hints: vec!["address and search bar".into(), "search".into()],
@@ -204,6 +209,108 @@ pub fn edge_profile() -> AppProfile {
     }
 }
 
+pub fn whatsapp_profile() -> AppProfile {
+    AppProfile {
+        id: "whatsapp".into(),
+        display_name: "WhatsApp Web".into(),
+        aliases: vec!["whatsapp web".into(), "wa".into(), "web.whatsapp.com".into()],
+        channel: ChannelKind::BrowserCdp,
+        capabilities: vec![
+            AppCapability::UrlNavigation,
+            AppCapability::SearchAndSelect,
+            AppCapability::ReadAndExplain,
+        ],
+        window_hints: vec!["whatsapp".into(), "chrome".into()],
+        search_hints: vec!["search".into()],
+        always_noise_labels: vec!["ad".into(), "sponsored".into()],
+        conditional_noise_labels: vec![],
+        cdp: Some(CdpProfileConfig {
+            home_url: "https://web.whatsapp.com".into(),
+            tab_url_hint: "web.whatsapp.com".into(),
+            search_selectors: vec![
+                "[role=\"textbox\"][aria-label*=\"Search\"]".into(),
+                "[data-testid=\"chat-list-search\"]".into(),
+            ],
+            submit_button_selectors: vec![],
+            results_url_template: None,
+            result_selectors: vec![
+                "[aria-label=\"Chat list\"] [role=\"listitem\"]".into(),
+                "[data-testid=\"cell-frame-container\"]".into(),
+            ],
+            ad_container_selectors: vec![],
+            verify_url_pattern: "web.whatsapp.com".into(),
+        }),
+    }
+}
+
+pub fn google_calendar_profile() -> AppProfile {
+    AppProfile {
+        id: "google_calendar".into(),
+        display_name: "Google Calendar".into(),
+        aliases: vec!["calendar".into(), "gcal".into(), "calendar.google.com".into()],
+        channel: ChannelKind::BrowserCdp,
+        capabilities: vec![
+            AppCapability::UrlNavigation,
+            AppCapability::SearchAndSelect,
+            AppCapability::ReadAndExplain,
+        ],
+        window_hints: vec!["calendar".into(), "chrome".into()],
+        search_hints: vec!["search".into()],
+        always_noise_labels: vec![],
+        conditional_noise_labels: vec![],
+        cdp: Some(CdpProfileConfig {
+            home_url: "https://calendar.google.com".into(),
+            tab_url_hint: "calendar.google.com".into(),
+            search_selectors: vec![
+                "input[aria-label=\"Search\"]".into(),
+                "[role=\"search\"] input".into(),
+            ],
+            submit_button_selectors: vec!["button[aria-label=\"Search\"]".into()],
+            results_url_template: None,
+            result_selectors: vec![
+                "[role=\"grid\"] [role=\"button\"][data-eventid]".into(),
+                "[role=\"main\"] [data-eventchip]".into(),
+            ],
+            ad_container_selectors: vec![],
+            verify_url_pattern: "calendar.google.com".into(),
+        }),
+    }
+}
+
+pub fn gmail_profile() -> AppProfile {
+    AppProfile {
+        id: "gmail".into(),
+        display_name: "Gmail".into(),
+        aliases: vec!["mail".into(), "google mail".into(), "mail.google.com".into()],
+        channel: ChannelKind::BrowserCdp,
+        capabilities: vec![
+            AppCapability::UrlNavigation,
+            AppCapability::SearchAndSelect,
+            AppCapability::ReadAndExplain,
+        ],
+        window_hints: vec!["gmail".into(), "chrome".into()],
+        search_hints: vec!["search mail".into(), "search".into()],
+        always_noise_labels: vec!["ad".into(), "sponsored".into()],
+        conditional_noise_labels: vec![],
+        cdp: Some(CdpProfileConfig {
+            home_url: "https://mail.google.com".into(),
+            tab_url_hint: "mail.google.com".into(),
+            search_selectors: vec![
+                "input[aria-label=\"Search mail\"]".into(),
+                "[role=\"search\"] input[name=\"q\"]".into(),
+            ],
+            submit_button_selectors: vec![],
+            results_url_template: None,
+            result_selectors: vec![
+                "[role=\"main\"] [role=\"grid\"] [role=\"row\"]".into(),
+                "tr.zA".into(),
+            ],
+            ad_container_selectors: vec![],
+            verify_url_pattern: "mail.google.com".into(),
+        }),
+    }
+}
+
 pub fn list_profiles() -> Vec<AppProfile> {
     vec![
         youtube_profile(),
@@ -212,6 +319,9 @@ pub fn list_profiles() -> Vec<AppProfile> {
         chrome_profile(),
         edge_profile(),
         notepad_profile(),
+        whatsapp_profile(),
+        google_calendar_profile(),
+        gmail_profile(),
     ]
 }
 
@@ -234,7 +344,7 @@ mod tests {
     #[test]
     fn registry_resolves_all_six_profiles_and_aliases() {
         let all = list_profiles();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 9);
         for p in &all {
             assert!(!p.window_hints.is_empty(), "{} missing window_hints", p.id);
             assert!(!p.capabilities.is_empty(), "{} missing capabilities", p.id);
@@ -246,6 +356,9 @@ mod tests {
         assert_eq!(resolve_profile("google chrome").unwrap().id, "chrome");
         assert_eq!(resolve_profile("msedge").unwrap().id, "edge");
         assert_eq!(resolve_profile("notpad").unwrap().id, "notepad");
+        assert_eq!(resolve_profile("wa").unwrap().id, "whatsapp");
+        assert_eq!(resolve_profile("gcal").unwrap().id, "google_calendar");
+        assert_eq!(resolve_profile("google mail").unwrap().id, "gmail");
         assert!(resolve_profile("unknown-app-xyz").is_none());
 
         // Capability gating: Notepad must NOT advertise SearchAndSelect.
@@ -257,5 +370,8 @@ mod tests {
         assert!(chrome_profile().supports(&AppCapability::UrlNavigation));
         assert!(edge_profile().supports(&AppCapability::TabManagement));
         assert!(edge_profile().supports(&AppCapability::UrlNavigation));
+        assert!(gmail_profile().supports(&AppCapability::ReadAndExplain));
+        assert!(google_calendar_profile().supports(&AppCapability::ReadAndExplain));
+        assert!(whatsapp_profile().supports(&AppCapability::ReadAndExplain));
     }
 }

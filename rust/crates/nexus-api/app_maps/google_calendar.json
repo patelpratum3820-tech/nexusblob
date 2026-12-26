@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "id": "google_calendar",
+  "display_name": "Google Calendar",
+  "aliases": ["calendar", "gcal", "calendar.google.com"],
+  "channel": "browser_cdp",
+  "url_pattern": "https://calendar.google.com",
+  "lifecycle": {
+    "launch": "open_url_in_chrome_cdp",
+    "focus": "cdp_activate_tab_by_url_hint",
+    "close": "cdp_close_tab_by_url_hint"
+  },
+  "modules": [
+    {
+      "id": "event_search",
+      "description": "Search events and birthdays (e.g. 'find [name] birthday')",
+      "controls": [
+        {
+          "id": "search_button",
+          "role": "button",
+          "aria_name": "Search",
+          "uia_class": null,
+          "selectors": [
+            "button[aria-label=\"Search\"]",
+            "[role=\"button\"][aria-label*=\"Search\"]"
+          ]
+        },
+        {
+          "id": "search_input",
+          "role": "textbox",
+          "aria_name": "Search",
+          "uia_class": null,
+          "selectors": [
+            "input[aria-label=\"Search\"]",
+            "[role=\"search\"] input",
+            "[role=\"combobox\"][aria-label*=\"Search\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "date_navigation",
+      "description": "Navigate day, week, or month views via semantic ARIA buttons",
+      "controls": [
+        {
+          "id": "today_button",
+          "role": "button",
+          "aria_name": "Today",
+          "uia_class": null,
+          "selectors": ["button[aria-label*=\"Today\"]"]
+        },
+        {
+          "id": "next_period",
+          "role": "button",
+          "aria_name": "Next",
+          "uia_class": null,
+          "selectors": ["button[aria-label*=\"Next \"]"]
+        },
+        {
+          "id": "prev_period",
+          "role": "button",
+          "aria_name": "Previous",
+          "uia_class": null,
+          "selectors": ["button[aria-label*=\"Previous \"]"]
+        }
+      ]
+    },
+    {
+      "id": "event_list_reader",
+      "description": "Read-only schedule and event details (never persisted, never creates/deletes events)",
+      "controls": [
+        {
+          "id": "events_region",
+          "role": "main",
+          "aria_name": "Calendar",
+          "uia_class": null,
+          "selectors": [
+            "[role=\"grid\"] [role=\"button\"][data-eventid]",
+            "[role=\"main\"] [data-eventchip]",
+            "[role=\"main\"] [role=\"button\"]",
+            "[role=\"main\"]"
+          ]
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "url_navigation", "verify": "cdp_tab_url_matches_target" },
+    { "skill": "search_and_select", "verify": "cdp_dom_events_filtered" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]
+}

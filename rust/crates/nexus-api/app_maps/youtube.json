@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "youtube",
+  "display_name": "YouTube",
+  "aliases": ["yt", "youtube.com"],
+  "channel": "browser_cdp",
+  "url_pattern": "https://www.youtube.com",
+  "lifecycle": {
+    "launch": "open_url_in_chrome_cdp",
+    "focus": "cdp_activate_tab_by_url_hint",
+    "close": "cdp_close_tab_by_url_hint"
+  },
+  "modules": [
+    {
+      "id": "search_bar",
+      "description": "Search videos and channels on YouTube Web",
+      "controls": [
+        {
+          "id": "search_input",
+          "role": "searchbox",
+          "aria_name": "Search",
+          "uia_class": null,
+          "selectors": ["[role=\"searchbox\"]", "input[name=\"search_query\"]", "input#search"]
+        }
+      ]
+    },
+    {
+      "id": "results_list",
+      "description": "Organic video results (ads and sponsored entries down-ranked)",
+      "controls": [
+        {
+          "id": "video_link",
+          "role": "link",
+          "aria_name": null,
+          "uia_class": null,
+          "selectors": ["a[href*=\"/watch?v=\"]", "ytd-video-renderer a#video-title", "a#video-title"]
+        }
+      ]
+    },
+    {
+      "id": "player_controls",
+      "description": "HTML5 video player controls via ARIA labels",
+      "controls": [
+        {
+          "id": "play_pause",
+          "role": "button",
+          "aria_name": "Play",
+          "uia_class": null,
+          "selectors": ["button[aria-label*=\"Play\"]", "button[aria-label*=\"Pause\"]", ".ytp-play-button"]
+        },
+        {
+          "id": "mute",
+          "role": "button",
+          "aria_name": "Mute",
+          "uia_class": null,
+          "selectors": ["button[aria-label*=\"Mute\"]", "button[aria-label*=\"Unmute\"]", ".ytp-mute-button"]
+        },
+        {
+          "id": "next",
+          "role": "button",
+          "aria_name": "Next",
+          "uia_class": null,
+          "selectors": ["button[aria-label*=\"Next\"]", "a.ytp-next-button"]
+        },
+        {
+          "id": "fullscreen",
+          "role": "button",
+          "aria_name": "Full screen",
+          "uia_class": null,
+          "selectors": ["button[aria-label*=\"Full screen\"]", "button[aria-label*=\"Exit full screen\"]", ".ytp-fullscreen-button"]
+        }
+      ]
+    },
+    {
+      "id": "video_reader",
+      "description": "Read-only video title and description snapshot",
+      "controls": [
+        {
+          "id": "title",
+          "role": "heading",
+          "aria_name": null,
+          "uia_class": null,
+          "selectors": ["main h1", "h1[role=\"heading\"]", "ytd-watch-metadata h1"]
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "url_navigation", "verify": "cdp_tab_url_matches_target" },
+    { "skill": "search_and_select", "verify": "cdp_url_contains_watch_v" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]
+}

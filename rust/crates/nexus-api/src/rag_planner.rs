@@ -135,6 +135,13 @@ pub fn render_compact_prompt_context(bundle: &RagContextBundle) -> String {
             .map(|c| format!("{c:?}"))
             .collect();
         out.push_str(&format!("target_profile={app} capabilities=[{}]\n", caps.join(",")));
+        if let Some(amap) = crate::app_maps::resolve_app_map(app) {
+            let hint = amap.compact_hint();
+            if out.len() + hint.len() + 26 <= MAX_RAG_CONTEXT_CHARS {
+                out.push_str(&hint);
+                out.push('\n');
+            }
+        }
     }
     for ex in &bundle.examples {
         let line = format!(

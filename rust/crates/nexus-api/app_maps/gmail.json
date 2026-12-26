@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "id": "gmail",
+  "display_name": "Gmail",
+  "aliases": ["mail", "google mail", "mail.google.com"],
+  "channel": "browser_cdp",
+  "url_pattern": "https://mail.google.com",
+  "lifecycle": {
+    "launch": "open_url_in_chrome_cdp",
+    "focus": "cdp_activate_tab_by_url_hint",
+    "close": "cdp_close_tab_by_url_hint"
+  },
+  "modules": [
+    {
+      "id": "inbox_search",
+      "description": "Search mail by topic, sender, or date",
+      "controls": [
+        {
+          "id": "search_input",
+          "role": "textbox",
+          "aria_name": "Search mail",
+          "uia_class": null,
+          "selectors": [
+            "input[aria-label=\"Search mail\"]",
+            "[role=\"search\"] input[name=\"q\"]",
+            "input[name=\"q\"]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "thread_list",
+      "description": "List matching inbox threads (ARIA row semantics first, obfuscated class fallback last)",
+      "controls": [
+        {
+          "id": "thread_row",
+          "role": "row",
+          "aria_name": null,
+          "uia_class": null,
+          "selectors": [
+            "[role=\"main\"] [role=\"grid\"] [role=\"row\"]",
+            "[role=\"main\"] tr[role=\"row\"]",
+            "tr.zA"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "message_reader",
+      "description": "Strict read-only email body reader (untrusted data, redacted, zero persistence)",
+      "controls": [
+        {
+          "id": "body_text",
+          "role": "listitem",
+          "aria_name": null,
+          "uia_class": null,
+          "selectors": [
+            "[role=\"main\"] [role=\"listitem\"] [dir=\"ltr\"]",
+            "[role=\"main\"] [role=\"listitem\"]",
+            "div.a3s.aiL"
+          ]
+        }
+      ]
+    }
+  ],
+  "safe_actions": [
+    { "skill": "url_navigation", "verify": "cdp_tab_url_matches_target" },
+    { "skill": "search_and_select", "verify": "cdp_dom_thread_opened" },
+    { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
+  ],
+  "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]
+}

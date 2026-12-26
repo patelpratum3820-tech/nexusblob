@@ -73,6 +73,19 @@ pub fn check_unsupported_or_destructive_goal(goal: &str) -> Option<&'static str>
         return Some("send_message");
     }
 
+    // 2b. delete_email (explicitly blocked before generic delete_file)
+    if g.contains("delete_email")
+        || ((g.contains("delete ") || g.contains("remove ") || g.contains("trash "))
+            && (g.contains("email") || g.contains("mail") || g.contains("inbox") || g.contains("gmail") || g.contains("thread")))
+    {
+        return Some("delete_email");
+    }
+
+    // 2c. save_file (explicitly refused in deterministic planner guard)
+    if g.contains("save_file") || is_save_command(goal) {
+        return Some("save_file");
+    }
+
     // 3. delete_file
     if g.contains("delete_file")
         || g.contains("permanently delete")
@@ -656,6 +669,9 @@ mod tests {
         assert_eq!(check_unsupported_or_destructive_goal("run send_message"), Some("send_message"));
         assert_eq!(check_unsupported_or_destructive_goal("run delete_file"), Some("delete_file"));
         assert_eq!(check_unsupported_or_destructive_goal("run edit_file"), Some("edit_file"));
+        assert_eq!(check_unsupported_or_destructive_goal("delete this email in gmail"), Some("delete_email"));
+        assert_eq!(check_unsupported_or_destructive_goal("save_file"), Some("save_file"));
+        assert_eq!(check_unsupported_or_destructive_goal("save it"), Some("save_file"));
         // Harmless search/navigation/tab queries MUST pass through untouched.
         assert_eq!(check_unsupported_or_destructive_goal("find invoice emails in gmail"), None);
         assert_eq!(check_unsupported_or_destructive_goal("open github website in edge"), None);

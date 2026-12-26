@@ -12,6 +12,7 @@ pub mod action_state;
 pub mod adaptive_planner;
 pub mod ai_core;
 pub mod app_discovery;
+pub mod app_maps;
 pub mod app_profiles;
 pub mod cdp_client;
 pub mod conversations;
@@ -4705,6 +4706,40 @@ async fn skill_profiles_handler() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "profiles": app_profiles::list_profiles() }))
 }
 
+async fn skill_app_maps_handler() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "app_maps": app_maps::list_app_maps() }))
+}
+
+/// Strict read-only handler: NEVER writes raw email/chat/calendar content to SQLite,
+/// Learning Lab, or stdout, and NEVER dispatches actions from untrusted DOM/UIA content.
+async fn skill_read_and_explain_handler(
+    State(state): State<AppState>,
+    Json(req): Json<universal_skill::ReadAndExplainRequest>,
+) -> Response {
+    let Some(profile) = app_profiles::resolve_profile(&req.app_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "error": format!("Unsupported app_id '{}'.", req.app_id)
+            })),
+        )
+            .into_response();
+    };
+    let stop_flag = state.computer.emergency_stop.clone();
+    let rep = universal_skill::execute_live_read_and_explain(&req, &profile, move || {
+        stop_flag.is_stopped()
+    })
+    .await;
+    let status = if rep.blocked {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(rep)).into_response()
+}
+
 async fn skill_url_navigation_handler(
     State(state): State<AppState>,
     Json(req): Json<universal_skill::UrlNavigationRequest>,
@@ -5823,6 +5858,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/computer/smart-click", post(smart_click_handler))
         .route("/api/cdp/tabs/activate", post(cdp_activate_tab_handler))
         .route("/api/skills/profiles", get(skill_profiles_handler))
+        .route("/api/skills/app-maps", get(skill_app_maps_handler))
+        .route("/api/skills/read-and-explain", post(skill_read_and_explain_handler))
         .route("/api/skills/search-and-select", post(skill_search_and_select_handler))
         .route("/api/skills/url-navigation", post(skill_url_navigation_handler))
         .route("/api/skills/tab-management", post(skill_tab_management_handler))
