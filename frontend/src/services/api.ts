@@ -1746,4 +1746,103 @@ export const api = {
       return data;
     },
   },
+  universalSkills: {
+    profiles: async (): Promise<{
+      profiles: Array<{
+        id: string;
+        display_name: string;
+        aliases: string[];
+        channel: 'uia_desktop' | 'browser_cdp';
+        capabilities: Array<'search_and_select' | 'tab_management' | 'url_navigation' | 'text_entry'>;
+      }>;
+    }> =>
+      safeFetch(`${API_BASE}/skills/profiles`, undefined, { profiles: [] }),
+    searchAndSelect: async (payload: { app_id: string; query: string; cdp_port?: number }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/search-and-select`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && !data?.steps) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    urlNavigation: async (payload: { app_id: string; url: string; new_tab?: boolean; target_id?: string; cdp_port?: number }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/url-navigation`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data?.blocked === undefined) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    tabManagement: async (payload: {
+      app_id: string;
+      action: 'list' | 'open' | 'switch' | 'close';
+      url?: string;
+      target_id?: string;
+      query?: string;
+      cdp_port?: number;
+    }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/tab-management`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && data?.blocked === undefined) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    textEntry: async (payload: { app_id: string; text: string; clear_first?: boolean }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/text-entry`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && !data?.steps) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+  },
+  learningLab: {
+    report: async (): Promise<{
+      total_input_records: number;
+      buckets: {
+        verified_success: number;
+        verified_failure: number;
+        unverified: number;
+        rejected_unsafe: number;
+      };
+      redaction_count: number;
+      deduplicated_count: number;
+      sft_exportable_count: number;
+      preference_pairs_count: number;
+      readiness_summary: string;
+    }> =>
+      safeFetch(`${API_BASE}/learning-lab/report`, undefined, {
+        total_input_records: 0,
+        buckets: { verified_success: 0, verified_failure: 0, unverified: 0, rejected_unsafe: 0 },
+        redaction_count: 0,
+        deduplicated_count: 0,
+        sft_exportable_count: 0,
+        preference_pairs_count: 0,
+        readiness_summary: 'No data loaded.',
+      }),
+    exportDataset: async (userConsent: boolean) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/learning-lab/export`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ user_consent: userConsent }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+  },
 };

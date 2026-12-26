@@ -4,7 +4,9 @@ import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
 import { ComputerControlCard } from './ComputerControlCard';
 import { ExperienceLearningPanel } from './ExperienceLearningPanel';
+import { LearningLabPanel } from './LearningLabPanel';
 import { RecoveryCenterCard } from './RecoveryCenterCard';
+import { UniversalSkillRunnerPanel } from './UniversalSkillRunnerPanel';
 import { WorkflowsCard } from './WorkflowsCard';
 import {
   ActivityTimelineItem,
@@ -225,6 +227,10 @@ export const ActionLogView: React.FC = () => {
 
         {/* Live Win32 Mouse & Keyboard Control (Rust SendInput) */}
         <ComputerControlCard />
+
+        {/* Universal Skill Runner & Local Learning Lab */}
+        <UniversalSkillRunnerPanel />
+        <LearningLabPanel />
 
         {/* Persistent Experience-Based Learning & Explainable Task Timeline */}
         <ExperienceLearningPanel />
