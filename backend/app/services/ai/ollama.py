@@ -18,7 +18,43 @@ import base64
 import json
 import os
 import time
+from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Set, Tuple
+
+
+def _managed_model_state_path() -> Path:
+    custom = (os.environ.get("NEXUS_MANAGED_MODEL_STATE_PATH") or "").strip()
+    if custom:
+        return Path(custom)
+    return Path(__file__).resolve().parents[3] / "data" / "nexus_managed_model.json"
+
+
+def _read_persisted_managed_model() -> Optional[str]:
+    path = _managed_model_state_path()
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        model = str(data.get("model") or "").strip()
+        return model or None
+    except Exception:
+        return None
+
+
+def _write_persisted_managed_model(model_name: Optional[str]) -> None:
+    path = _managed_model_state_path()
+    try:
+        if not model_name:
+            if path.is_file():
+                path.unlink()
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"model": str(model_name).strip(), "updated_at": time.time()}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
 import httpcore
 import httpx
 from app.services.ai.base import BaseAIProvider
@@ -543,6 +579,13 @@ class OllamaAIProvider(BaseAIProvider):
             self._pre_existing_models = running_names
             self._ownership_initialized = True
 
+        # Recognize our own persisted model across restarts / Rust planner calls.
+        # Guardrail: ONLY adopt when the running model name exactly matches the persisted record.
+        if not self._nexus_managed_model:
+            persisted = _read_persisted_managed_model()
+            if persisted and persisted in running_names:
+                self._nexus_managed_model = persisted
+
         # Any model running in Ollama that is NOT currently tracked as NEXUS-managed is external
         other_external = [
             name for name in running_names
@@ -603,6 +646,7 @@ class OllamaAIProvider(BaseAIProvider):
         else:
             # NEXUS manages this target model
             self._nexus_managed_model = target_model
+            _write_persisted_managed_model(target_model)
 
     async def _attempt_restore_model(self, model_tag: str, resource_mgr: Optional[Any] = None) -> bool:
         """
@@ -662,6 +706,31 @@ class OllamaAIProvider(BaseAIProvider):
                 )
                 if res.status_code == 200:
                     self._nexus_managed_model = None
+                    _write_persisted_managed_model(None)
+                    return True
+                return False
+        except Exception:
+            return False
+
+    async def unload_model_confirmed(self, model_name: str) -> bool:
+        """
+        Explicitly unload a resident Ollama model ONLY after the user clicks
+        'Unload & Retry' in the UI (never called automatically).
+        """
+        clean = (model_name or "").strip()
+        if not clean:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+                res = await client.post(
+                    f"{self.base_url}/api/generate",
+                    json={"model": clean, "keep_alive": 0}
+                )
+                if res.status_code == 200:
+                    if self._nexus_managed_model == clean:
+                        self._nexus_managed_model = None
+                    if _read_persisted_managed_model() == clean:
+                        _write_persisted_managed_model(None)
                     return True
                 return False
         except Exception:
@@ -811,6 +880,10 @@ class OllamaAIProvider(BaseAIProvider):
             # Inspect residency & safely unload prior NEXUS-managed model if switching away
             running = await self.inspect_running_models()
             running_names = {m["name"] for m in running}
+            if not self._nexus_managed_model:
+                persisted = _read_persisted_managed_model()
+                if persisted and persisted in running_names:
+                    self._nexus_managed_model = persisted
             other_external = [
                 name for name in running_names
                 if name != spec.tag and name != self._nexus_managed_model

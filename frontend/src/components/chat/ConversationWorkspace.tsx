@@ -1059,7 +1059,9 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     const slotsCfg = readModelSlots();
     let effectiveModel = attachedImage
       ? slotsCfg.vision.model
-      : (slotsCfg.allow_model_swap && autoSwitchedModel ? autoSwitchedModel : selectedModel);
+      : (slotsCfg.allow_model_swap && autoSwitchedModel
+          ? autoSwitchedModel
+          : (slotsCfg.normal.model || selectedModel));
     let effectiveConfirmed = isConfirmed;
     let routeReason: string | undefined;
     try {
@@ -1846,6 +1848,43 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                             </>
                           )}
                         </button>
+                        {(() => {
+                          const extMatch = m.content.match(
+                            /\[Notice:\s*External model '([^']+)' is already resident in Ollama/i
+                          );
+                          if (!extMatch) return null;
+                          const residentModel = extMatch[1];
+                          return (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                try {
+                                  await api.ai.unloadModel(residentModel, true);
+                                } catch (_) {
+                                  // Fall through to retry so any real error surfaces honestly.
+                                }
+                                if (activeConversationId && !String(m.id).startsWith('ai-')) {
+                                  void handleRegenerateMessage(m.id);
+                                  return;
+                                }
+                                const idx = messages.findIndex((item) => item.id === m.id);
+                                const prevUser =
+                                  idx > 0
+                                    ? [...messages.slice(0, idx)].reverse().find((item) => item.role === 'user')
+                                    : undefined;
+                                if (prevUser?.content) {
+                                  void handleSend(prevUser.content);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-full bg-spatial-ink text-spatial-inv font-medium inline-flex items-center gap-1 hover:opacity-90 disabled:opacity-40"
+                              title={`Explicitly unload '${residentModel}' from Ollama and retry your message`}
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Unload {residentModel} &amp; Retry</span>
+                            </button>
+                          );
+                        })()}
                         {(m.status === 'failed' ||
                           m.wasCancelled ||
                           m.content.startsWith('[Notice:') ||

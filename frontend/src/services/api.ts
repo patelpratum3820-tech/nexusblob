@@ -526,6 +526,22 @@ export const api = {
       }
       return data;
     },
+    unloadModel: async (modelName: string, confirmExternalUnload: boolean = false) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/ai/unload`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model_name: modelName,
+          confirm_external_unload: confirmExternalUnload
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}: Unload failed`);
+      }
+      return data;
+    },
     chat: (
       messages: { role: string; content: string }[],
       modelName?: string,

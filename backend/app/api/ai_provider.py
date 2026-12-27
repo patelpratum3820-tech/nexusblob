@@ -101,6 +101,7 @@ class ChatRequest(BaseModel):
 class LoadModelRequest(BaseModel):
     model_name: str
     is_explicit_confirmation: Optional[bool] = False
+    confirm_external_unload: Optional[bool] = False
 
 
 class SwitchModelRequest(BaseModel):
@@ -892,7 +893,10 @@ async def unload_model(req: LoadModelRequest):
     active = await factory.get_active_provider()
     try:
         async with factory.coordinator.lease(active.provider_id, req.model_name, operation="unload"):
-            success = await provider.unload_model(req.model_name)
+            if req.confirm_external_unload and hasattr(factory.ollama_provider, "unload_model_confirmed"):
+                success = await factory.ollama_provider.unload_model_confirmed(req.model_name)
+            else:
+                success = await provider.unload_model(req.model_name)
             return {"status": "unloaded" if success else "failed", "model": req.model_name}
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))

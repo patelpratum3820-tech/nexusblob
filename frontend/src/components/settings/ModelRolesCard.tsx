@@ -65,7 +65,13 @@ export const ModelRolesCard: React.FC = () => {
     const saved = saveModelSlots(next);
     setSlots(saved);
     try {
+      window.dispatchEvent(new CustomEvent('nexus-model-slots-changed', { detail: saved }));
+    } catch {}
+    try {
       await api.models.saveSlots(saved);
+      if (saved.normal.model !== slots.normal.model) {
+        void api.ai.switchModel(saved.normal.model).catch(() => {});
+      }
       setSavedNote(`Saved ${label}`);
     } catch (err: any) {
       setSaveError(err?.message || 'Could not sync slots to backend.');

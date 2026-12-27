@@ -326,17 +326,46 @@ pub async fn chat_once_with_schema_and_keep_alive(
         (Some(c), Some(ns)) if ns > 0.0 => Some(((c as f64) / (ns / 1e9) * 10.0).round() / 10.0),
         _ => None,
     };
+    let used_model = val
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or(model)
+        .to_string();
+    record_nexus_managed_model(&used_model);
     Ok(OllamaChatResponse {
-        model: val
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or(model)
-            .to_string(),
+        model: used_model,
         content,
         done: val.get("done").and_then(Value::as_bool).unwrap_or(true),
         eval_count,
         tokens_per_second,
     })
+}
+
+/// Persist the last model loaded by NexusBlob into `backend/data/nexus_managed_model.json`
+/// so the Python Ollama sidecar recognizes its own resident model across restarts.
+/// Best-effort only: never blocks or fails inference.
+pub fn record_nexus_managed_model(model_name: &str) {
+    let clean = model_name.trim();
+    if clean.is_empty() {
+        return;
+    }
+    let path = std::env::var("NEXUS_MANAGED_MODEL_STATE_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("backend/data/nexus_managed_model.json"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let payload = serde_json::json!({
+        "model": clean,
+        "updated_at": now_s,
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = std::fs::write(path, bytes);
+    }
 }
 
 /// Check if Ollama loopback daemon is reachable right now.

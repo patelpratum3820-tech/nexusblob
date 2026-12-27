@@ -1,12 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cpu, Gauge, Play, RefreshCw, Sparkles } from 'lucide-react';
+import { CheckCircle2, Gauge, Play, RefreshCw } from 'lucide-react';
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
 import {
   AIModelCatalogItem,
   ModelBenchmarkEntry,
   ResourceMetrics,
-  TaskAssignmentDefinition,
 } from '../../types';
 
 interface Props {
@@ -16,38 +15,18 @@ interface Props {
 export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
   const [models, setModels] = useState<AIModelCatalogItem[]>([]);
   const [benchmarks, setBenchmarks] = useState<Record<string, ModelBenchmarkEntry>>({});
-  const [taskDefs, setTaskDefs] = useState<TaskAssignmentDefinition[]>([]);
-  const [mode, setMode] = useState<'auto' | 'manual'>('auto');
-  const [assignments, setAssignments] = useState<Record<string, string>>({});
-  const [reasons, setReasons] = useState<Record<string, string>>({});
-  const [autoSnapshot, setAutoSnapshot] = useState<{
-    assignments: Record<string, string>;
-    reasons: Record<string, string>;
-    hardware_tier_label?: string;
-  }>({ assignments: {}, reasons: {} });
+  const [hardwareTierLabel, setHardwareTierLabel] = useState<string | undefined>(undefined);
   const [runningModel, setRunningModel] = useState<string | null>(null);
   const [runningAll, setRunningAll] = useState(false);
-  const [savingAssign, setSavingAssign] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
 
   const loadData = async () => {
     try {
-      const [bData, tData] = await Promise.all([api.ai.getBenchmarks(), api.ai.getTaskAssignments()]);
+      const bData = await api.ai.getBenchmarks();
       setBenchmarks(bData.benchmarks || {});
-      const list = (tData.models && tData.models.length > 0 ? tData.models : bData.models) || [];
-      setModels(list);
-      setTaskDefs(tData.task_definitions || bData.task_definitions || []);
-      const savedMode = tData.saved?.mode || 'auto';
-      setMode(savedMode);
-      setAutoSnapshot(tData.recommended_auto || { assignments: {}, reasons: {} });
-      if (savedMode === 'manual' && Object.keys(tData.saved?.assignments || {}).length > 0) {
-        setAssignments(tData.saved.assignments);
-        setReasons(tData.saved.reasons || {});
-      } else {
-        setAssignments(tData.recommended_auto?.assignments || tData.saved?.assignments || {});
-        setReasons(tData.recommended_auto?.reasons || tData.saved?.reasons || {});
-      }
+      setModels(bData.models || []);
+      setHardwareTierLabel((bData as any).hardware_tier_label);
     } catch (_) {}
   };
 
@@ -64,12 +43,8 @@ export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
     try {
       const res = await api.ai.runBenchmarks(singleModel ? [singleModel] : undefined);
       setBenchmarks(res.saved_benchmarks || {});
-      if (res.auto_assignments) {
-        setAutoSnapshot(res.auto_assignments);
-        if (mode === 'auto') {
-          setAssignments(res.auto_assignments.assignments || {});
-          setReasons(res.auto_assignments.reasons || {});
-        }
+      if (res.auto_assignments?.hardware_tier_label) {
+        setHardwareTierLabel(res.auto_assignments.hardware_tier_label);
       }
       const okCount = (res.results || []).filter((r: ModelBenchmarkEntry) => r.status === 'ok').length;
       const doneText = singleModel
@@ -90,34 +65,7 @@ export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
     }
   };
 
-  const handleSaveModeOrAssignments = async (targetMode: 'auto' | 'manual') => {
-    setSavingAssign(true);
-    setStatusNotice(null);
-    try {
-      const res = await api.ai.saveTaskAssignments(targetMode, targetMode === 'manual' ? assignments : undefined);
-      setMode(targetMode);
-      setAutoSnapshot(res.recommended_auto || autoSnapshot);
-      setAssignments(res.saved?.assignments || res.recommended_auto?.assignments || assignments);
-      setReasons(res.saved?.reasons || res.recommended_auto?.reasons || {});
-      const doneText =
-        targetMode === 'auto'
-          ? 'Auto mode applied: models ranked by task specialty, PC tier & benchmark speed.'
-          : 'Custom task-to-model assignments saved.';
-      setStatusNotice({
-        text: doneText,
-        isError: false,
-      });
-      emitNexusToast({ title: 'Routing updated', detail: doneText, tone: 'success' });
-    } catch (err: any) {
-      const msg = err?.message || 'Could not save task assignments.';
-      setStatusNotice({ text: msg, isError: true });
-      emitNexusToast({ title: 'Routing update failed', detail: msg, tone: 'error' });
-    } finally {
-      setSavingAssign(false);
-    }
-  };
-
-  const tierLabel = metrics.hardware_tier_label || autoSnapshot.hardware_tier_label || 'Adaptive Hardware';
+  const tierLabel = metrics.hardware_tier_label || hardwareTierLabel || 'Adaptive Hardware';
   const chartEntries = installedChatModels
     .map((m) => {
       const bm = benchmarks[m.name];
@@ -340,115 +288,9 @@ export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
         )}
       </div>
 
-      {/* Task-to-Model Assignment (Auto Criteria vs Manual) */}
-      <div className="vision-pill rounded-3xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-spatial-ink flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-spatial-teal" />
-              <span>AI Task Assignment</span>
-            </h2>
-            <p className="text-[11.5px] text-spatial-muted mt-0.5">
-              Assign specific models for Coding, Reasoning, Quick Prompts, and General Chat — or let NEXUS choose strictly by specialty criteria &amp; benchmark speed (never random).
-            </p>
-          </div>
-
-          <div className="flex items-center gap-1 vision-field p-1 rounded-full text-xs">
-            <button
-              type="button"
-              onClick={() => void handleSaveModeOrAssignments('auto')}
-              disabled={savingAssign}
-              className={`px-3.5 py-1 rounded-full font-medium transition-all ${
-                mode === 'auto'
-                  ? 'bg-spatial-ink text-spatial-inv shadow-sm'
-                  : 'text-spatial-muted hover:text-spatial-ink'
-              }`}
-            >
-              Auto (By Results)
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('manual')}
-              disabled={savingAssign}
-              className={`px-3.5 py-1 rounded-full font-medium transition-all ${
-                mode === 'manual'
-                  ? 'bg-spatial-blue text-white shadow-sm'
-                  : 'text-spatial-muted hover:text-spatial-ink'
-              }`}
-            >
-              Manual
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-2.5">
-          {taskDefs.map((tdef) => {
-            const currentVal =
-              mode === 'auto'
-                ? autoSnapshot.assignments[tdef.task] || assignments[tdef.task] || ''
-                : assignments[tdef.task] || autoSnapshot.assignments[tdef.task] || '';
-            const rowReason =
-              mode === 'auto'
-                ? autoSnapshot.reasons[tdef.task] || reasons[tdef.task]
-                : reasons[tdef.task];
-
-            return (
-              <div
-                key={tdef.task}
-                className="p-3.5 rounded-2xl vision-field flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="space-y-0.5 min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-spatial-ink flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-spatial-teal shrink-0" />
-                    <span>{tdef.label}</span>
-                  </div>
-                  <p className="text-[11px] text-spatial-muted">{tdef.criteria}</p>
-                  {rowReason && (
-                    <p className="text-[10.5px] text-spatial-green font-mono truncate" title={rowReason}>
-                      {rowReason}
-                    </p>
-                  )}
-                </div>
-
-                <select
-                  value={currentVal}
-                  disabled={mode === 'auto' || savingAssign}
-                  onChange={(e) => setAssignments((prev) => ({ ...prev, [tdef.task]: e.target.value }))}
-                  className="vision-field rounded-full px-3.5 py-1.5 text-xs text-spatial-ink disabled:opacity-70 min-w-[200px] focus:outline-none"
-                >
-                  {(tdef.task === 'vision'
-                    ? installedChatModels.filter((m: any) => Boolean(m.supports_vision))
-                    : installedChatModels
-                  ).length === 0 ? (
-                    <option value="">No verified vision model installed</option>
-                  ) : (
-                    (tdef.task === 'vision'
-                      ? installedChatModels.filter((m: any) => Boolean(m.supports_vision))
-                      : installedChatModels
-                    ).map((m) => (
-                      <option key={m.name} value={m.name}>
-                        {m.display_name} ({m.name})
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
-            );
-          })}
-        </div>
-
-        {mode === 'manual' && (
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => void handleSaveModeOrAssignments('manual')}
-              disabled={savingAssign}
-              className="px-4 py-2 rounded-full bg-spatial-ink text-spatial-inv font-semibold text-xs hover:opacity-90 transition-all disabled:opacity-40 shadow-sm"
-            >
-              {savingAssign ? 'Saving...' : 'Save Task Assignments'}
-            </button>
-          </div>
-        )}
+      {/* Legacy AI Task Assignment removed — Explicit Model Slots is the single source of truth */}
+      <div className="px-4 py-2.5 rounded-2xl vision-field text-[11px] text-spatial-muted">
+        Model routing is managed in <span className="font-semibold text-spatial-ink">Explicit Model Slots</span> above (<code className="font-mono">/api/models/slots</code>). Legacy AI Task Assignment has been removed so there is one source of truth.
       </div>
     </div>
   );

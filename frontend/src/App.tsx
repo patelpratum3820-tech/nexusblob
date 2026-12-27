@@ -23,6 +23,7 @@ import {
   ScreenContextHandoff,
 } from './types';
 import { api } from './services/api';
+import { readModelSlots } from './utils/modelRoles';
 import { useThemeMode } from './hooks/useThemeMode';
 import { useWindowActive } from './hooks/useWindowActive';
 import { ToastStack, emitNexusToast } from './components/common/ToastStack';
@@ -111,7 +112,7 @@ export const App: React.FC = () => {
 
   const [providerStatus, setProviderStatus] = useState<AIProviderStatus | null>(null);
   const [catalog, setCatalog] = useState<AIModelCatalogItem[]>(FALLBACK_CHAT_MODELS);
-  const [selectedModel, setSelectedModel] = useState<string>('gemma3:1b');
+  const [selectedModel, setSelectedModel] = useState<string>(() => readModelSlots().normal.model);
   const [activeRoutedModel, setActiveRoutedModel] = useState<string | null>(null);
   const [autoRouting, setAutoRouting] = useState<boolean>(false);
   const [confirmedRestrictedModels, setConfirmedRestrictedModels] = useState<Record<string, boolean>>({});
@@ -154,10 +155,16 @@ export const App: React.FC = () => {
         }
         if (cat && Array.isArray(cat.models) && cat.models.length > 0) {
           setCatalog(cat.models);
-          if (allowModelSync && !isBusy && cat.selected_model) {
-            const validMatch = cat.models.find((m) => m.name === cat.selected_model && m.is_chat_allowed);
-            if (validMatch) {
-              setSelectedModel(validMatch.name);
+          if (allowModelSync && !isBusy) {
+            const slotNormal = readModelSlots().normal.model;
+            const slotMatch = cat.models.find((m) => m.name === slotNormal && m.is_chat_allowed);
+            if (slotMatch) {
+              setSelectedModel(slotMatch.name);
+            } else if (cat.selected_model) {
+              const validMatch = cat.models.find((m) => m.name === cat.selected_model && m.is_chat_allowed);
+              if (validMatch) {
+                setSelectedModel(validMatch.name);
+              }
             }
           }
         }
@@ -168,6 +175,18 @@ export const App: React.FC = () => {
     },
     [isBusy]
   );
+
+  useEffect(() => {
+    const onSlotsChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const nextNormal = detail?.normal?.model || readModelSlots().normal.model;
+      if (nextNormal) {
+        setSelectedModel(nextNormal);
+      }
+    };
+    window.addEventListener('nexus-model-slots-changed', onSlotsChanged);
+    return () => window.removeEventListener('nexus-model-slots-changed', onSlotsChanged);
+  }, []);
 
   useEffect(() => {
     if (!isWindowVisible) return;
