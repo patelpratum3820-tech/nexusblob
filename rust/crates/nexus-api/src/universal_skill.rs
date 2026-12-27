@@ -3241,8 +3241,113 @@ pub async fn execute_live_ui_control<F: Fn() -> bool>(
     let Some((_module, ctrl)) = amap.resolve_control(&req.control_id) else {
         return fail(true, format!("Control '{}' is not mapped in '{}' AppMap.", req.control_id, profile.display_name), String::new(), String::new(), steps);
     };
+    if profile.channel == ChannelKind::UiaDesktop {
+        // Tier 1: Native OS media keys (explicit allowlist: play_pause, next, previous, mute)
+        #[cfg(windows)]
+        {
+            if let Some(_vk) = nexus_computer::map_media_control_to_vk(&ctrl.id) {
+                let t1 = Instant::now();
+                match nexus_computer::send_media_key(&ctrl.id, &is_stopped) {
+                    Ok(vk) => {
+                        steps.push(SkillStepTrace {
+                            step_number: 1,
+                            step: "native_media_key".into(),
+                            status: "succeeded".into(),
+                            detail: format!("Dispatched allowlisted media key 0x{vk:02X} for '{}'.", ctrl.id),
+                            elapsed_ms: t1.elapsed().as_millis() as u64,
+                        });
+                        // Honest verification: OS media keys do not expose direct playback-state readback.
+                        return UiControlReport {
+                            ok: true,
+                            verified: false,
+                            blocked: false,
+                            app_id: profile.id.clone(),
+                            control_id: ctrl.id.clone(),
+                            before_state: "media_key_pre".into(),
+                            after_state: format!("vk=0x{vk:02X}"),
+                            detail: format!(
+                                "Dispatched native media key for '{}' (playback state readback unavailable — marked unverified honestly).",
+                                ctrl.id
+                            ),
+                            steps,
+                        };
+                    }
+                    Err(e) => {
+                        return fail(false, e, String::new(), String::new(), steps);
+                    }
+                }
+            }
+        }
+
+        // Tier 2: Native COM UIA InvokePattern / TogglePattern (requires foreground window match; zero blind coordinates)
+        #[cfg(windows)]
+        {
+            let fg_ok = nexus_computer::capture_foreground_window()
+                .map(|w| {
+                    let title = w.title.to_ascii_lowercase();
+                    profile.window_hints.iter().any(|h| title.contains(h))
+                })
+                .unwrap_or(false);
+            if !fg_ok {
+                return fail(
+                    false,
+                    format!("Foreground window does not match '{}' for UIA ui_control.", profile.display_name),
+                    String::new(),
+                    String::new(),
+                    steps,
+                );
+            }
+        }
+        let target_label = ctrl.aria_name.clone().unwrap_or_else(|| ctrl.id.clone());
+        let t2 = Instant::now();
+        return match tokio::task::spawn_blocking(move || {
+            crate::uia_native::invoke_or_toggle_uia_control_sync(&target_label)
+        })
+        .await
+        {
+            Ok(Ok(Some(out))) => {
+                steps.push(SkillStepTrace {
+                    step_number: 1,
+                    step: out.pattern.clone(),
+                    status: if out.state_changed { "succeeded" } else { "completed_unverified" }.into(),
+                    detail: format!(
+                        "{} on '{}' ({} -> {}).",
+                        out.pattern,
+                        out.matched_name,
+                        sanitize_state_label(&out.before_state),
+                        sanitize_state_label(&out.after_state)
+                    ),
+                    elapsed_ms: t2.elapsed().as_millis() as u64,
+                });
+                UiControlReport {
+                    ok: true,
+                    verified: out.state_changed,
+                    blocked: false,
+                    app_id: profile.id.clone(),
+                    control_id: ctrl.id.clone(),
+                    before_state: sanitize_state_label(&out.before_state),
+                    after_state: sanitize_state_label(&out.after_state),
+                    detail: if out.state_changed {
+                        format!("Executed '{}' via {} and verified state change.", ctrl.id, out.pattern)
+                    } else {
+                        format!("Executed '{}' via {} (state did not change — marked unverified honestly).", ctrl.id, out.pattern)
+                    },
+                    steps,
+                }
+            }
+            Ok(Ok(None)) => fail(
+                false,
+                format!("No enabled UIA control supporting Invoke/Toggle matched '{}'.", ctrl.id),
+                String::new(),
+                String::new(),
+                steps,
+            ),
+            Ok(Err(e)) => fail(false, format!("Native UIA error: {}", e.0), String::new(), String::new(), steps),
+            Err(e) => fail(false, format!("UIA worker join error: {e}"), String::new(), String::new(), steps),
+        };
+    }
     if profile.channel != ChannelKind::BrowserCdp {
-        return fail(false, "Live ui_control currently supports BrowserCdp profiles.".into(), String::new(), String::new(), steps);
+        return fail(false, "Live ui_control currently supports BrowserCdp and UiaDesktop profiles.".into(), String::new(), String::new(), steps);
     }
 
     let tabs = match crate::cdp_client::list_tabs(req.cdp_port).await {

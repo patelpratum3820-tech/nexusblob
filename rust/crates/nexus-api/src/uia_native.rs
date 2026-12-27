@@ -31,6 +31,16 @@ const MAX_PARENT_WALK: usize = 12;
 #[derive(Debug, Clone)]
 pub struct NativeUiaError(pub String);
 
+/// Outcome of a native UIA `InvokePattern` or `TogglePattern` action (zero blind coordinates).
+#[derive(Debug, Clone)]
+pub struct UiaActionOutcome {
+    pub pattern: String,
+    pub matched_name: String,
+    pub before_state: String,
+    pub after_state: String,
+    pub state_changed: bool,
+}
+
 /// Map a Windows UIA `CONTROLTYPEID` to its programmatic control name.
 pub fn control_type_name(id: i32) -> &'static str {
     match id {
@@ -122,7 +132,9 @@ mod win {
 
     const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
     const UIA_VALUE_PATTERN_ID: i32 = 10002;
+    const UIA_INVOKE_PATTERN_ID: i32 = 10000;
     const UIA_TEXT_PATTERN_ID: i32 = 10014;
+    const UIA_TOGGLE_PATTERN_ID: i32 = 10015;
     const UIA_EDIT_CONTROL_TYPE_ID: i32 = 50004;
     const UIA_DOCUMENT_CONTROL_TYPE_ID: i32 = 50030;
     const UIA_WINDOW_CONTROL_TYPE_ID: i32 = 50032;
@@ -163,6 +175,18 @@ mod win {
         data2: 0x3583,
         data3: 0x42c9,
         data4: [0x9c, 0x59, 0x3b, 0x6d, 0x9a, 0x1e, 0x9b, 0x6a],
+    };
+    const IID_IUI_AUTOMATION_INVOKE_PATTERN: Guid = Guid {
+        data1: 0xfb37_7fbe,
+        data2: 0x8ea6,
+        data3: 0x46d5,
+        data4: [0x9c, 0x73, 0x64, 0x99, 0x64, 0x2d, 0x30, 0x59],
+    };
+    const IID_IUI_AUTOMATION_TOGGLE_PATTERN: Guid = Guid {
+        data1: 0x94cf_8058,
+        data2: 0x9b8d,
+        data3: 0x4ab9,
+        data4: [0x8b, 0xfd, 0x4c, 0xd0, 0xa3, 0x3c, 0x8c, 0x70],
     };
 
     #[repr(C)]
@@ -628,6 +652,130 @@ mod win {
         Some(guard.to_string_clamped(MAX_UIA_READBACK_CHARS))
     }
 
+    // --- IUIAutomationInvokePattern / TogglePattern (SDK-verified vtable slots) ---
+
+    fn toggle_state_label(state: i32) -> &'static str {
+        match state {
+            0 => "off",
+            1 => "on",
+            2 => "indeterminate",
+            _ => "unknown",
+        }
+    }
+
+    fn toggle_current_state(pat: &ComPtr) -> Option<i32> {
+        // [4] get_CurrentToggleState(&retVal)
+        type Fn = unsafe extern "system" fn(*mut c_void, *mut i32) -> HResult;
+        let mut st: i32 = -1;
+        let hr = unsafe {
+            let f: Fn = std::mem::transmute(pat.vtbl_entry(4));
+            f(pat.as_ptr(), &mut st)
+        };
+        if hr == S_OK { Some(st) } else { None }
+    }
+
+    fn try_toggle_element(el: &ComPtr, matched_name: String) -> Option<super::UiaActionOutcome> {
+        let unk = el_get_current_pattern(el, UIA_TOGGLE_PATTERN_ID)?;
+        let pat = unk.query_interface(&IID_IUI_AUTOMATION_TOGGLE_PATTERN)?;
+        let before = toggle_current_state(&pat)?;
+        // [3] Toggle()
+        type ToggleFn = unsafe extern "system" fn(*mut c_void) -> HResult;
+        let hr = unsafe {
+            let f: ToggleFn = std::mem::transmute(pat.vtbl_entry(3));
+            f(pat.as_ptr())
+        };
+        if hr != S_OK {
+            return None;
+        }
+        let after = toggle_current_state(&pat).unwrap_or(before);
+        Some(super::UiaActionOutcome {
+            pattern: "toggle_pattern".into(),
+            matched_name,
+            before_state: format!("toggle={}", toggle_state_label(before)),
+            after_state: format!("toggle={}", toggle_state_label(after)),
+            state_changed: after != before,
+        })
+    }
+
+    fn try_invoke_element(el: &ComPtr, matched_name: String) -> Option<super::UiaActionOutcome> {
+        let unk = el_get_current_pattern(el, UIA_INVOKE_PATTERN_ID)?;
+        let pat = unk.query_interface(&IID_IUI_AUTOMATION_INVOKE_PATTERN)?;
+        let before_name = el_current_name(el).unwrap_or_else(|| matched_name.clone());
+        // [3] Invoke()
+        type InvokeFn = unsafe extern "system" fn(*mut c_void) -> HResult;
+        let hr = unsafe {
+            let f: InvokeFn = std::mem::transmute(pat.vtbl_entry(3));
+            f(pat.as_ptr())
+        };
+        if hr != S_OK {
+            return None;
+        }
+        let after_name = el_current_name(el).unwrap_or_else(|| before_name.clone());
+        let changed = after_name.trim() != before_name.trim();
+        Some(super::UiaActionOutcome {
+            pattern: "invoke_pattern".into(),
+            matched_name,
+            before_state: format!("name={}", before_name.trim()),
+            after_state: format!("name={}", after_name.trim()),
+            state_changed: changed,
+        })
+    }
+
+    /// Find a visible, enabled control in the active foreground window by accessible name
+    /// and execute it via native COM `TogglePattern` (preferred for verifiable state delta)
+    /// or `InvokePattern` — zero blind coordinate clicks.
+    pub fn invoke_or_toggle_uia_control_sync(
+        target_name: &str,
+    ) -> Result<Option<super::UiaActionOutcome>, NativeUiaError> {
+        let needle_lower = target_name.trim().to_lowercase();
+        if needle_lower.is_empty() || needle_lower.len() > 80 {
+            return Ok(None);
+        }
+        let _com = ComGuard::init_mta()?;
+        let uia = create_uia()?;
+        let Some(win) = active_window_from_hwnd_or_focus(&uia) else {
+            return Ok(None);
+        };
+        let Some(cond) = uia_create_true_condition(&uia) else {
+            return Ok(None);
+        };
+        let Some(arr) = el_find_all(&win, TREE_SCOPE_DESCENDANTS, &cond) else {
+            return Ok(None);
+        };
+        let len = arr_length(&arr);
+        let mut best_el: Option<(ComPtr, String)> = None;
+        for i in 0..len {
+            let Some(el) = arr_get_element(&arr, i) else { continue };
+            if el_current_is_offscreen(&el) || !el_current_is_enabled(&el) {
+                continue;
+            }
+            let Some(name) = el_current_name(&el) else { continue };
+            let Some(is_exact) = match_name_score(&name, &needle_lower) else { continue };
+            if is_exact {
+                let clean_name = name.trim().to_string();
+                if let Some(res) = try_toggle_element(&el, clean_name.clone()) {
+                    return Ok(Some(res));
+                }
+                if let Some(res) = try_invoke_element(&el, clean_name) {
+                    return Ok(Some(res));
+                }
+                continue;
+            }
+            if best_el.is_none() {
+                best_el = Some((el, name.trim().to_string()));
+            }
+        }
+        if let Some((el, clean_name)) = best_el {
+            if let Some(res) = try_toggle_element(&el, clean_name.clone()) {
+                return Ok(Some(res));
+            }
+            if let Some(res) = try_invoke_element(&el, clean_name) {
+                return Ok(Some(res));
+            }
+        }
+        Ok(None)
+    }
+
     // --- Shared window resolution ---
 
     fn active_window_from_hwnd_or_focus(uia: &ComPtr) -> Option<ComPtr> {
@@ -907,9 +1055,16 @@ mod win {
 
 #[cfg(windows)]
 pub use win::{
-    find_uia_edit_control_sync, find_via_ui_automation, read_uia_edit_value_sync,
-    snapshot_uia_controls_sync, verify_uia_control_present,
+    find_uia_edit_control_sync, find_via_ui_automation, invoke_or_toggle_uia_control_sync,
+    read_uia_edit_value_sync, snapshot_uia_controls_sync, verify_uia_control_present,
 };
+
+#[cfg(not(windows))]
+pub fn invoke_or_toggle_uia_control_sync(
+    _target_name: &str,
+) -> Result<Option<UiaActionOutcome>, NativeUiaError> {
+    Ok(None)
+}
 
 #[cfg(not(windows))]
 pub fn find_via_ui_automation(_target_name: &str) -> Result<Option<(String, i32, i32, i32, i32)>, NativeUiaError> {

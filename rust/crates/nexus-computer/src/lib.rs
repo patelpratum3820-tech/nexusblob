@@ -56,8 +56,9 @@ pub use session::{
 };
 #[cfg(windows)]
 pub use win32_input::{
-    capture_foreground_window, is_desktop_unlocked, poll_escape_pressed, primary_screen_size,
-    scroll_horizontal, Win32InputBackend,
+    capture_foreground_window, is_desktop_unlocked, map_media_control_to_vk, poll_escape_pressed,
+    primary_screen_size, scroll_horizontal, send_media_key, Win32InputBackend,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_VOLUME_MUTE,
 };
 #[cfg(windows)]
 pub use win32_window::{

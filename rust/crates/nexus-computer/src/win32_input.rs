@@ -110,6 +110,66 @@ extern "system" {
 }
 
 const VK_ESCAPE: i32 = 0x1B;
+pub const VK_VOLUME_MUTE: u16 = 0xAD;
+pub const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
+pub const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
+pub const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
+
+/// Explicit allowlist mapping semantic media control IDs to Win32 virtual keys.
+/// Returns `None` for any unmapped or arbitrary key name.
+pub fn map_media_control_to_vk(control_id: &str) -> Option<u16> {
+    match control_id.trim().to_ascii_lowercase().as_str() {
+        "play_pause" | "play" | "pause" => Some(VK_MEDIA_PLAY_PAUSE),
+        "next" | "next_track" => Some(VK_MEDIA_NEXT_TRACK),
+        "previous" | "prev" | "prev_track" | "previous_track" => Some(VK_MEDIA_PREV_TRACK),
+        "mute" | "volume_mute" => Some(VK_VOLUME_MUTE),
+        _ => None,
+    }
+}
+
+/// Dispatch an allowlisted Win32 hardware media key (`KEYEVENTF_EXTENDEDKEY` down + up).
+/// Always checks both `is_stopped` (EmergencyStop) and physical `VK_ESCAPE` before sending input.
+pub fn send_media_key<F: Fn() -> bool>(control_id: &str, is_stopped: F) -> Result<u16, String> {
+    if is_stopped() || poll_escape_pressed() {
+        return Err("Emergency stop is active; media key blocked.".into());
+    }
+    let vk = map_media_control_to_vk(control_id)
+        .ok_or_else(|| format!("Media control '{}' is not in the explicit allowlist.", control_id))?;
+    const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
+    let down = INPUT {
+        r#type: INPUT_KEYBOARD,
+        u: INPUT_UNION {
+            ki: KEYBDINPUT {
+                w_vk: vk,
+                w_scan: 0,
+                dw_flags: KEYEVENTF_EXTENDEDKEY,
+                time: 0,
+                dw_extra_info: 0,
+            },
+        },
+    };
+    let up = INPUT {
+        r#type: INPUT_KEYBOARD,
+        u: INPUT_UNION {
+            ki: KEYBDINPUT {
+                w_vk: vk,
+                w_scan: 0,
+                dw_flags: KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
+                time: 0,
+                dw_extra_info: 0,
+            },
+        },
+    };
+    let sent_down = unsafe { SendInput(1, &down, std::mem::size_of::<INPUT>() as i32) };
+    if sent_down != 1 {
+        return Err("Win32 SendInput failed for media key press.".into());
+    }
+    let sent_up = unsafe { SendInput(1, &up, std::mem::size_of::<INPUT>() as i32) };
+    if sent_up != 1 {
+        return Err("Win32 SendInput failed for media key release.".into());
+    }
+    Ok(vk)
+}
 
 /// Non-blocking poll for physical ESC key press (only called while computer control is Armed).
 /// Avoids installing a global keyboard hook that could interfere with normal typing.
@@ -494,6 +554,16 @@ mod tests {
         assert_eq!(map_key_name_to_vk("Enter").unwrap(), 0x0D);
         assert_eq!(map_key_name_to_vk("F5").unwrap(), 0x74);
         assert!(map_key_name_to_vk("NonExistentKey").is_err());
+    }
+
+    #[test]
+    fn media_key_allowlist_maps_four_exact_vks_and_rejects_unknown() {
+        assert_eq!(map_media_control_to_vk("play_pause"), Some(0xB3));
+        assert_eq!(map_media_control_to_vk("next"), Some(0xB0));
+        assert_eq!(map_media_control_to_vk("previous"), Some(0xB1));
+        assert_eq!(map_media_control_to_vk("mute"), Some(0xAD));
+        assert_eq!(map_media_control_to_vk("delete_file"), None);
+        assert_eq!(map_media_control_to_vk("alt+f4"), None);
     }
 
     #[test]

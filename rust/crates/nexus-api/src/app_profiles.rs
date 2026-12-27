@@ -127,7 +127,7 @@ pub fn spotify_profile() -> AppProfile {
         display_name: "Spotify".into(),
         aliases: vec!["spotify desktop".into()],
         channel: ChannelKind::UiaDesktop,
-        capabilities: vec![AppCapability::SearchAndSelect],
+        capabilities: vec![AppCapability::SearchAndSelect, AppCapability::UiControl],
         window_hints: vec!["spotify".into()],
         search_hints: vec!["search".into(), "what do you want to play".into()],
         always_noise_labels: vec!["ad".into(), "sponsored".into(), "advertisement".into()],
@@ -406,9 +406,9 @@ mod tests {
         assert_eq!(resolve_profile("windows explorer").unwrap().id, "file_explorer");
         assert!(resolve_profile("unknown-app-xyz").is_none());
 
-        // Capability gating: Notepad must NOT advertise SearchAndSelect; Spotify UIA stays honest on UiControl.
+        // Capability gating: Notepad must NOT advertise SearchAndSelect; Spotify supports hybrid UiControl.
         assert!(!notepad_profile().supports(&AppCapability::SearchAndSelect));
-        assert!(!spotify_profile().supports(&AppCapability::UiControl));
+        assert!(spotify_profile().supports(&AppCapability::UiControl));
         assert!(youtube_profile().supports(&AppCapability::SearchAndSelect));
         assert!(settings_profile().supports(&AppCapability::SearchAndSelect));
         assert!(spotify_profile().supports(&AppCapability::SearchAndSelect));

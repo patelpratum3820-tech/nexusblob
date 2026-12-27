@@ -216,8 +216,8 @@ mod tests {
             );
         }
         assert!(
-            !spotify.supports_skill("ui_control"),
-            "spotify uia_desktop must not advertise live ui_control until desktop execution exists"
+            spotify.supports_skill("ui_control"),
+            "spotify now supports hybrid native media key / UIA ui_control"
         );
 
         // Verify ARIA/semantic selectors come BEFORE obfuscated CSS classes.

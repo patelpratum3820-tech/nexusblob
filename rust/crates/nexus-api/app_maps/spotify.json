@@ -74,6 +74,7 @@
   ],
   "safe_actions": [
     { "skill": "search_and_select", "verify": "uia_window_or_control_state_changed" },
+    { "skill": "ui_control", "verify": "native_media_key_or_uia_state_changed" },
     { "skill": "read_and_explain", "verify": "non_empty_redacted_text_snapshot" }
   ],
   "blocked_actions": ["send_email", "send_message", "delete_email", "delete_file", "edit_file", "save_file"]
