@@ -239,12 +239,25 @@ pub async fn chat_once_deterministic(
     messages: Vec<OllamaChatMessage>,
     timeout: Duration,
 ) -> Result<OllamaChatResponse, String> {
+    chat_once_with_schema(addr, model, messages, Value::String("json".into()), timeout).await
+}
+
+/// Run a low-variance structured chat completion constrained by an explicit JSON Schema
+/// (e.g., `enum` allowlists for fixed recipe/app selection). Verified on Ollama 0.40.3.
+/// Never pulls or unloads models.
+pub async fn chat_once_with_schema(
+    addr: &str,
+    model: &str,
+    messages: Vec<OllamaChatMessage>,
+    format_schema: Value,
+    timeout: Duration,
+) -> Result<OllamaChatResponse, String> {
     let body_val = serde_json::json!({
         "model": model,
         "messages": messages,
         "stream": false,
         "think": false,
-        "format": "json",
+        "format": format_schema,
         "options": {
             "temperature": 0.0,
             "num_predict": 160

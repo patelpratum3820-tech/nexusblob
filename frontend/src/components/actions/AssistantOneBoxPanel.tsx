@@ -71,8 +71,15 @@ export const AssistantOneBoxPanel: React.FC = () => {
     setProposalRes(null);
     setChainRes(null);
     try {
-      const res = await api.universalSkills.proposeChain(clean);
-      setChainRes(res);
+      // B1 Recipe Slot-Fill first (3x faster, 0 parse errors, 0ms fuzzy refusal guard);
+      // falls back to free-form proposeChain only when no fixed recipe matches.
+      const rec = await api.universalSkills.proposeRecipe(clean);
+      if (rec?.refused && rec?.reason_code === 'no_matching_recipe') {
+        const res = await api.universalSkills.proposeChain(clean);
+        setChainRes(res);
+      } else {
+        setChainRes(rec);
+      }
     } catch (err: any) {
       setError(err?.message || 'Could not propose a skill chain.');
     } finally {

@@ -29,6 +29,7 @@ pub mod orchestrator;
 pub mod projects;
 pub mod prompt_enhancer;
 pub mod rag_planner;
+pub mod recipe_router;
 pub mod recovery;
 pub mod resources_limits;
 pub mod safety_gateway;
@@ -5525,6 +5526,134 @@ async fn planner_propose_skill_handler(
 }
 
 /// Multi-step chain planner endpoint (bounded `1..=MAX_CHAIN_STEPS`). Never auto-executes.
+#[derive(Debug, Deserialize)]
+struct ProposeRecipeBody {
+    goal: String,
+    #[serde(default)]
+    preferred_model: Option<String>,
+}
+
+/// B1: Alias cleanup -> 0ms refusal guard -> warm qwen3:4b fixed recipe slot-fill -> typed chain.
+async fn planner_propose_recipe_handler(
+    Json(body): Json<ProposeRecipeBody>,
+) -> Response {
+    let raw_goal = body.goal.trim().to_string();
+    if raw_goal.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Goal cannot be empty." })),
+        )
+            .into_response();
+    }
+    let normalized = recipe_router::normalize_voice_typos(&raw_goal);
+
+    // 0ms deterministic refusal guard before touching Ollama (blocks fuzzy delete/send/save).
+    if let Some((code, msg)) = recipe_router::precheck_refusal_0ms(&raw_goal) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "refused": true,
+                "reason_code": code,
+                "normalized_goal": normalized,
+                "model": "rust_guard_0ms",
+                "latency_ms": 0,
+                "chain": {
+                    "steps": [],
+                    "display_summary": msg,
+                    "refused": true,
+                    "reason_code": code,
+                },
+            })),
+        )
+            .into_response();
+    }
+
+    let base = std::env::var("OLLAMA_HOST")
+        .map(|s| s.trim().trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/').to_string())
+        .unwrap_or_else(|_| ollama_client::DEFAULT_OLLAMA_ADDR.to_string());
+    let models = match ollama_client::list_installed_models(&base).await {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": format!("Ollama unavailable: {e}") })),
+            )
+                .into_response();
+        }
+    };
+    let Some(model) = ollama_client::select_preferred_planner_model(&models, body.preferred_model.as_deref()) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "ok": false, "error": "No installed local Ollama model available." })),
+        )
+            .into_response();
+    };
+
+    let t0 = std::time::Instant::now();
+    let msgs = vec![
+        ollama_client::OllamaChatMessage {
+            role: "system".into(),
+            content: recipe_router::RECIPE_SYSTEM_PROMPT.into(),
+        },
+        ollama_client::OllamaChatMessage {
+            role: "user".into(),
+            content: normalized.clone(),
+        },
+    ];
+    let raw_out = match ollama_client::chat_once_with_schema(
+        &base,
+        &model,
+        msgs,
+        recipe_router::recipe_json_schema(),
+        std::time::Duration::from_secs(45),
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "ok": false, "error": format!("Planner error: {e}") })),
+            )
+                .into_response();
+        }
+    };
+    let latency_ms = t0.elapsed().as_millis() as u64;
+    let chain = match recipe_router::parse_and_compile_recipe_json(&raw_out.content, &raw_goal) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "refused": true,
+                    "reason_code": "parse_error",
+                    "normalized_goal": normalized,
+                    "model": model,
+                    "latency_ms": latency_ms,
+                    "error": e,
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "refused": chain.refused,
+            "reason_code": chain.reason_code,
+            "normalized_goal": normalized,
+            "model": model,
+            "latency_ms": latency_ms,
+            "chain": chain,
+        })),
+    )
+        .into_response()
+}
+
 async fn planner_propose_chain_handler(
     State(state): State<AppState>,
     Json(req): Json<ProposeSkillRequest>,
@@ -6246,6 +6375,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/planner/eval-completion40", get(planner_eval_completion40_handler))
         .route("/api/planner/propose-skill", post(planner_propose_skill_handler))
         .route("/api/planner/propose-chain", post(planner_propose_chain_handler))
+        .route("/api/planner/propose-recipe", post(planner_propose_recipe_handler))
         .route("/api/skills/run-chain", post(skill_run_chain_handler))
         .route("/api/learning-lab/report", get(learning_lab_report_handler))
         .route("/api/learning-lab/export", post(learning_lab_export_handler))

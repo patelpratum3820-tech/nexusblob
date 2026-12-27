@@ -1855,6 +1855,17 @@ export const api = {
       if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
       return data;
     },
+    proposeRecipe: async (goal: string, preferredModel?: string) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/planner/propose-recipe`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
     proposeChain: async (goal: string, preferredModel?: string) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/planner/propose-chain`, {
