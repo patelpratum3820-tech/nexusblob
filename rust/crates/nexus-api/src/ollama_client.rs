@@ -239,7 +239,34 @@ pub async fn chat_once_deterministic(
     messages: Vec<OllamaChatMessage>,
     timeout: Duration,
 ) -> Result<OllamaChatResponse, String> {
-    chat_once_with_schema(addr, model, messages, Value::String("json".into()), timeout).await
+    chat_once_with_schema_and_keep_alive(
+        addr,
+        model,
+        messages,
+        Value::String("json".into()),
+        None,
+        timeout,
+    )
+    .await
+}
+
+/// Low-variance JSON-mode chat completion with explicit slot `keep_alive`.
+pub async fn chat_once_deterministic_with_keep_alive(
+    addr: &str,
+    model: &str,
+    messages: Vec<OllamaChatMessage>,
+    keep_alive: Option<&str>,
+    timeout: Duration,
+) -> Result<OllamaChatResponse, String> {
+    chat_once_with_schema_and_keep_alive(
+        addr,
+        model,
+        messages,
+        Value::String("json".into()),
+        keep_alive,
+        timeout,
+    )
+    .await
 }
 
 /// Run a low-variance structured chat completion constrained by an explicit JSON Schema
@@ -252,7 +279,20 @@ pub async fn chat_once_with_schema(
     format_schema: Value,
     timeout: Duration,
 ) -> Result<OllamaChatResponse, String> {
-    let body_val = serde_json::json!({
+    chat_once_with_schema_and_keep_alive(addr, model, messages, format_schema, None, timeout).await
+}
+
+/// Same as `chat_once_with_schema`, optionally passing Ollama `keep_alive` (e.g. `"5m"`).
+/// Never pulls or unloads external models.
+pub async fn chat_once_with_schema_and_keep_alive(
+    addr: &str,
+    model: &str,
+    messages: Vec<OllamaChatMessage>,
+    format_schema: Value,
+    keep_alive: Option<&str>,
+    timeout: Duration,
+) -> Result<OllamaChatResponse, String> {
+    let mut body_val = serde_json::json!({
         "model": model,
         "messages": messages,
         "stream": false,
@@ -263,6 +303,9 @@ pub async fn chat_once_with_schema(
             "num_predict": 160
         }
     });
+    if let Some(ka) = keep_alive.map(str::trim).filter(|s| !s.is_empty()) {
+        body_val["keep_alive"] = Value::String(ka.to_string());
+    }
     let body = serde_json::to_vec(&body_val).map_err(|e| e.to_string())?;
     let (status, bytes) = send_json(addr, Method::POST, "/api/chat", Some(body), timeout).await?;
     if status != 200 {

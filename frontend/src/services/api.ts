@@ -1844,34 +1844,34 @@ export const api = {
       if (!res.ok && !data?.steps) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
       return data;
     },
-    propose: async (goal: string, preferredModel?: string) => {
+    propose: async (goal: string, preferredModel?: string, slot?: 'router' | 'miniblob' | 'normal' | 'vision') => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/planner/propose-skill`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null }),
+        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null, slot: slot ?? null }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
       return data;
     },
-    proposeRecipe: async (goal: string, preferredModel?: string) => {
+    proposeRecipe: async (goal: string, preferredModel?: string, slot?: 'router' | 'miniblob' | 'normal' | 'vision') => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/planner/propose-recipe`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null }),
+        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null, slot: slot ?? null }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
       return data;
     },
-    proposeChain: async (goal: string, preferredModel?: string) => {
+    proposeChain: async (goal: string, preferredModel?: string, slot?: 'router' | 'miniblob' | 'normal' | 'vision') => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/planner/propose-chain`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null }),
+        body: JSON.stringify({ goal, preferred_model: preferredModel ?? null, slot: slot ?? null }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
@@ -1890,6 +1890,39 @@ export const api = {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok && data?.blocked === undefined) throw new Error(data?.detail || data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+  },
+  models: {
+    getSlots: async (): Promise<{ ok: boolean; config: any; telemetry: any[] }> =>
+      safeFetch(`${API_BASE}/models/slots`, undefined, { ok: false, config: null, telemetry: [] }),
+    saveSlots: async (config: any): Promise<{ ok: boolean; config?: any; error?: string }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/models/slots`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(config),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      return data;
+    },
+    resolveSlot: async (payload: {
+      task_type: string;
+      goal?: string;
+      requested_slot?: 'router' | 'miniblob' | 'normal' | 'vision' | null;
+      explicit_model_override?: string | null;
+      has_image_attachment?: boolean;
+      has_document_attachment?: boolean;
+    }): Promise<any> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/models/slots/resolve`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       return data;
     },
   },

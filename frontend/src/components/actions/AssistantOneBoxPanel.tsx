@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { CheckCircle2, Play, ShieldAlert, Sparkles, X, XCircle } from 'lucide-react';
 import { api } from '../../services/api';
 import { emitNexusToast } from '../common/ToastStack';
+import { ChainApprovalCard, proposeChainRecipeFirst } from './ChainApprovalCard';
+import { getSlotConfig } from '../../utils/modelRoles';
 
 interface ProposalResponse {
   ok: boolean;
@@ -71,15 +73,10 @@ export const AssistantOneBoxPanel: React.FC = () => {
     setProposalRes(null);
     setChainRes(null);
     try {
-      // B1 Recipe Slot-Fill first (3x faster, 0 parse errors, 0ms fuzzy refusal guard);
-      // falls back to free-form proposeChain only when no fixed recipe matches.
-      const rec = await api.universalSkills.proposeRecipe(clean);
-      if (rec?.refused && rec?.reason_code === 'no_matching_recipe') {
-        const res = await api.universalSkills.proposeChain(clean);
-        setChainRes(res);
-      } else {
-        setChainRes(rec);
-      }
+      // B1 Recipe Slot-Fill first, falling back to free-form proposeChain only on no_matching_recipe.
+      const normalSlot = getSlotConfig('normal');
+      const res = await proposeChainRecipeFirst(clean, normalSlot.model, 'normal');
+      setChainRes(res);
     } catch (err: any) {
       setError(err?.message || 'Could not propose a skill chain.');
     } finally {
@@ -204,58 +201,16 @@ export const AssistantOneBoxPanel: React.FC = () => {
         </button>
       </form>
 
-      {chainRes && chainRes.refused && (
-        <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 flex items-start justify-between gap-3 text-[11px] text-amber-900">
-          <div className="flex items-start gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-semibold">Chain Refused ({chainRes.reason_code || 'unsupported'})</div>
-              <div className="text-amber-800">{String(chainRes.chain?.display_summary || '')}</div>
-            </div>
-          </div>
-          <button type="button" onClick={() => setChainRes(null)} className="p-1 rounded-lg hover:bg-amber-100">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {chainRes && !chainRes.refused && Array.isArray(chainRes.chain?.steps) && (
-        <div className="rounded-2xl bg-white/85 border border-slate-300 p-3 space-y-2 text-[11px]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-slate-900">
-              Proposed Chain ({chainRes.chain.steps.length} steps) · {chainRes.model} · {chainRes.latency_ms}ms
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setChainRes(null)}
-                className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={executing}
-                onClick={handleApproveChain}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50"
-              >
-                <Play className="w-3 h-3" />
-                {executing ? 'Running…' : 'Approve & Run Chain'}
-              </button>
-            </div>
-          </div>
-          <div className="space-y-1">
-            {chainRes.chain.steps.map((s: any, idx: number) => (
-              <div key={idx} className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-100">
-                <span className="font-semibold text-slate-500">{idx + 1}.</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[9px] font-semibold">{String(s.app_id)}</span>
-                <span className="font-mono text-[10px] text-emerald-700">{String(s.skill_id)}</span>
-                <span className="text-slate-600 truncate">{String(s.display_summary || '')}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      <ChainApprovalCard
+        chainRes={chainRes}
+        execResult={proposalRes ? null : execResult}
+        executing={executing}
+        onApprove={() => void handleApproveChain()}
+        onDismiss={() => {
+          setChainRes(null);
+          if (!proposalRes) setExecResult(null);
+        }}
+      />
 
       {error && (
         <div className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">

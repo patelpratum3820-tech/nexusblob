@@ -192,10 +192,10 @@ export const Header: React.FC<HeaderProps> = ({
                     ? 'bg-spatial-ink text-spatial-inv'
                     : 'vision-field text-spatial-muted hover:text-spatial-ink'
                 }`}
-                title="Auto-route between Fast Chat, Coding, and Reasoning within RAM/CPU limits"
+                title="Toggle optional Auto-routing (default: Manual explicit slots)"
               >
                 <Zap className="w-3 h-3" />
-                <span>{autoRouting ? 'Auto' : 'Manual'}</span>
+                <span>{autoRouting ? 'Auto (Opt-in)' : 'Slot Mode'}</span>
               </button>
             </div>
 

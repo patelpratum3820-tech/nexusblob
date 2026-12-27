@@ -11,8 +11,14 @@ export interface BackgroundTaskPayload {
 export interface PickedFileResult {
   name?: string;
   path?: string;
+  kind?: 'image' | 'document' | 'text';
+  mimeType?: string;
+  dataUrl?: string;
+  sizeBytes?: number;
   content?: string;
   truncated?: boolean;
+  untrusted?: boolean;
+  warning?: string;
   error?: string;
 }
 

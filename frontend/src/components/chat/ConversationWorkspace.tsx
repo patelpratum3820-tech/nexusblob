@@ -27,7 +27,14 @@ import {
   Zap
 } from 'lucide-react';
 import { api } from '../../services/api';
+import { getSlotConfig, readModelSlots } from '../../utils/modelRoles';
 import { parseComputerCommand } from '../../utils/computerCommands';
+import {
+  ChainApprovalCard,
+  ChainProposalPayload,
+  looksLikeChainCommand,
+  proposeChainRecipeFirst,
+} from '../actions/ChainApprovalCard';
 import { usePushToTalk } from '../../hooks/usePushToTalk';
 import { NexusLogo } from '../common/NexusLogo';
 import {
@@ -233,6 +240,36 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [chainRes, setChainRes] = useState<ChainProposalPayload | null>(null);
+  const [chainExec, setChainExec] = useState<any | null>(null);
+  const [chainExecuting, setChainExecuting] = useState(false);
+  const [attachedImage, setAttachedImage] = useState<{
+    name: string;
+    mimeType: string;
+    dataUrl: string;
+    sizeBytes?: number;
+  } | null>(null);
+  const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
+
+  const handleApproveChatChain = async () => {
+    const steps = chainRes?.chain?.steps;
+    if (!chainRes || chainRes.refused || !Array.isArray(steps) || steps.length === 0) return;
+    setChainExecuting(true);
+    setChainExec(null);
+    try {
+      const res = await api.universalSkills.runChain(steps);
+      setChainExec(res);
+    } catch (err: any) {
+      setChainExec({
+        ok: false,
+        verified: false,
+        blocked: false,
+        detail: err?.message || 'Chain execution failed.',
+      });
+    } finally {
+      setChainExecuting(false);
+    }
+  };
   const [resourceAlert, setResourceAlert] = useState<{ type: string; text: string } | null>(null);
 
   const ptt = usePushToTalk({
@@ -703,6 +740,39 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         } catch (_) {}
       }
 
+      // B1 recipe-first chain proposal for app/compound Chat commands (matches One-Box & Voice Studio).
+      // Never auto-executes; preserves contains_untrusted_read non-persistence and ESC stop.
+      if (looksLikeChainCommand(promptText)) {
+        try {
+          const normalSlot = getSlotConfig('normal');
+      const proposal = await proposeChainRecipeFirst(promptText, normalSlot.model, 'normal');
+          if (proposal?.refused || (Array.isArray(proposal?.chain?.steps) && proposal.chain!.steps!.length > 0)) {
+            setChainRes(proposal);
+            setChainExec(null);
+            const replyText = proposal.refused
+              ? `Blocked (${proposal.reason_code || 'unsupported'}): ${proposal.chain?.display_summary || 'Action refused by safety guard.'}`
+              : `Prepared a ${proposal.chain!.steps!.length}-step chain (${proposal.model || 'recipe-router'}). Review and click Approve & Run Chain below. ESC stops anytime.`;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: replyText,
+                      model: proposal.model || 'recipe-router',
+                      provider: 'orchestrator',
+                      isMock: false,
+                      status: proposal.refused ? 'failed' : 'completed',
+                    }
+                  : m
+              )
+            );
+            return;
+          }
+        } catch {
+          // Fall through cleanly to legacy orchestrator/chat if recipe planner is unavailable.
+        }
+      }
+
       let orchRes: Awaited<ReturnType<typeof api.orchestrator.run>> | null = null;
       let orchErrMsg: string | null = null;
       try {
@@ -986,21 +1056,24 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    let effectiveModel = autoSwitchedModel || selectedModel;
+    const slotsCfg = readModelSlots();
+    let effectiveModel = attachedImage
+      ? slotsCfg.vision.model
+      : (slotsCfg.allow_model_swap && autoSwitchedModel ? autoSwitchedModel : selectedModel);
     let effectiveConfirmed = isConfirmed;
     let routeReason: string | undefined;
     try {
-      if (autoSwitchedModel) {
+      if (slotsCfg.allow_model_swap && autoSwitchedModel) {
         await api.ai.switchModel(autoSwitchedModel).catch(() => {});
       }
       const decision = await api.ai.routeDecision({
         prompt: promptText,
         current_model: effectiveModel,
-        auto_routing: autoSwitchedModel ? false : autoRouting,
+        auto_routing: slotsCfg.allow_model_swap && autoSwitchedModel ? false : autoRouting,
         active_tab: activeProject ? 'projects' : 'chat',
         has_code_context: !isDirectUserTyped && promptText.includes('[File:'),
       });
-      if (!autoSwitchedModel && decision?.selected_model && (!decision.requires_confirmation || decision.is_task_override)) {
+      if (!autoSwitchedModel && !attachedImage && slotsCfg.allow_model_swap && decision?.selected_model && (!decision.requires_confirmation || decision.is_task_override)) {
         const isVisionOnly = /\b(moondream|llava)\b/i.test(decision.selected_model);
         if (!isVisionOnly || Boolean(attachedScreenContext)) {
           effectiveModel = decision.selected_model;
@@ -1459,11 +1532,21 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
   const handleExplainSelectedFile = async () => {
     setHelperMenuOpen(false);
+    setAttachmentWarning(null);
     if (window.nexusAPI?.system?.pickFileAndRead) {
       const picked = await window.nexusAPI.system.pickFileAndRead();
       if (!picked) return;
-      if (picked.error) {
-        setInput(`[File skipped: ${picked.error}]`);
+      if (picked.kind === 'image' && picked.dataUrl) {
+        setAttachedImage({
+          name: picked.name || 'image',
+          mimeType: picked.mimeType || 'image/png',
+          dataUrl: picked.dataUrl,
+          sizeBytes: picked.sizeBytes,
+        });
+        return;
+      }
+      if (picked.warning || picked.error) {
+        setAttachmentWarning(picked.warning || picked.error || 'Could not read attachment locally.');
         return;
       }
       if (picked.content !== undefined) {
@@ -1481,6 +1564,37 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setAttachmentWarning(null);
+    const lower = file.name.toLowerCase();
+    const isImage =
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp)$/i.test(lower);
+    if (isImage) {
+      if (file.size > 8 * 1024 * 1024) {
+        setAttachmentWarning(`Image is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max 8 MB for local Vision.`);
+        return;
+      }
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image'));
+        reader.readAsDataURL(file);
+      });
+      setAttachedImage({
+        name: file.name,
+        mimeType: file.type || 'image/png',
+        dataUrl,
+        sizeBytes: file.size,
+      });
+      return;
+    }
+    const isBinaryDoc = /\.(pdf|docx)$/i.test(lower);
+    if (isBinaryDoc) {
+      setAttachmentWarning(
+        `${file.name} routed to Normal slot, but local text extraction is not available yet for this binary format. Export as .txt/.md or paste the text.`,
+      );
+      return;
+    }
     const text = await file.text();
     nonActionDraftRef.current = true;
     setInput(`Please summarize and explain the file "${file.name}":\n\n\`\`\`\n${text.slice(0, 12000)}\n\`\`\``);
@@ -2041,6 +2155,47 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
       {/* Bottom Detached Floating Smoked-Glass Composer Zone */}
       <div className="px-6 pb-5 pt-2 max-w-3xl mx-auto w-full space-y-2.5 shrink-0">
+        {attachedImage && (
+          <div className="vision-pill rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Camera className="w-4 h-4 text-spatial-teal shrink-0" />
+              <div className="min-w-0">
+                <div className="font-semibold text-spatial-ink truncate">
+                  Screen Context: {attachedImage.name}
+                  {attachedImage.sizeBytes
+                    ? ` (${Math.max(1, Math.round(attachedImage.sizeBytes / 1024))} KB)`
+                    : ''}
+                </div>
+                <div className="text-[11px] text-spatial-muted truncate">
+                  Vision slot (on-demand · untrusted · not saved to SQLite)
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setAttachedImage(null)}
+              className="px-2.5 py-1 rounded-full vision-field text-spatial-red font-medium hover:opacity-80 disabled:opacity-40 shrink-0"
+            >
+              Remove
+            </button>
+          </div>
+        )}
+
+        {attachmentWarning && (
+          <div className="vision-pill rounded-2xl px-4 py-2 flex items-center justify-between gap-3 text-xs border border-amber-500/30">
+            <span className="text-spatial-amber truncate">{attachmentWarning}</span>
+            <button
+              type="button"
+              onClick={() => setAttachmentWarning(null)}
+              className="text-spatial-muted hover:text-spatial-ink shrink-0"
+              aria-label="Dismiss attachment warning"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {attachedScreenContext && (
           <div className="vision-pill rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -2130,6 +2285,19 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
               </button>
             )}
           </div>
+        )}
+
+        {(chainRes || chainExec) && (
+          <ChainApprovalCard
+            chainRes={chainRes}
+            execResult={chainExec}
+            executing={chainExecuting}
+            onApprove={() => void handleApproveChatChain()}
+            onDismiss={() => {
+              setChainRes(null);
+              setChainExec(null);
+            }}
+          />
         )}
 
         <div className="vision-composer rounded-full px-4 py-2 flex items-center gap-2.5 relative">

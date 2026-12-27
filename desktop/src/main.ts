@@ -1178,15 +1178,60 @@ ipcMain.handle('dialog:pick-file', async (event) => {
   }
 
   const chosen = result.filePaths[0];
+  const ext = path.extname(chosen).toLowerCase();
+  const baseName = path.basename(chosen);
   const raw = fs.readFileSync(chosen);
+
+  const imageMimeMap: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+  };
+  if (imageMimeMap[ext]) {
+    const maxImageBytes = 8 * 1024 * 1024;
+    if (raw.length > maxImageBytes) {
+      return {
+        name: baseName,
+        kind: 'image',
+        warning: `Image is too large (${(raw.length / (1024 * 1024)).toFixed(1)} MB). Max 8 MB for local Vision.`,
+      };
+    }
+    return {
+      name: baseName,
+      path: chosen,
+      kind: 'image',
+      mimeType: imageMimeMap[ext],
+      dataUrl: `data:${imageMimeMap[ext]};base64,${raw.toString('base64')}`,
+      sizeBytes: raw.length,
+      untrusted: true,
+    };
+  }
+
   const maxBytes = 65536;
   const slice = raw.subarray(0, maxBytes);
+  const isDocExt = ext === '.pdf' || ext === '.docx';
   if (slice.includes(0)) {
-    return { error: 'Binary files are not supported. Choose a text or code file.' };
+    if (isDocExt) {
+      return {
+        name: baseName,
+        path: chosen,
+        kind: 'document',
+        sizeBytes: raw.length,
+        warning: `${ext.toUpperCase()} binary attached for Normal slot, but local text extraction is not available yet for this file. Paste text or export as .txt/.md for full summary.`,
+      };
+    }
+    return {
+      name: baseName,
+      path: chosen,
+      warning: `Could not read "${baseName}" as text locally. Choose an image (.png/.jpg/.webp), .txt, .md, or code file.`,
+    };
   }
   return {
-    name: path.basename(chosen),
+    name: baseName,
     path: chosen,
+    kind: isDocExt ? 'document' : 'text',
+    sizeBytes: raw.length,
     content: slice.toString('utf8'),
     truncated: raw.length > maxBytes,
   };

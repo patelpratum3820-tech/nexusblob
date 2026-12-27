@@ -113,7 +113,7 @@ export const App: React.FC = () => {
   const [catalog, setCatalog] = useState<AIModelCatalogItem[]>(FALLBACK_CHAT_MODELS);
   const [selectedModel, setSelectedModel] = useState<string>('gemma3:1b');
   const [activeRoutedModel, setActiveRoutedModel] = useState<string | null>(null);
-  const [autoRouting, setAutoRouting] = useState<boolean>(true);
+  const [autoRouting, setAutoRouting] = useState<boolean>(false);
   const [confirmedRestrictedModels, setConfirmedRestrictedModels] = useState<Record<string, boolean>>({});
   const [pendingConfirmModel, setPendingConfirmModel] = useState<AIModelCatalogItem | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);

@@ -1324,7 +1324,7 @@ export interface NexusBridge {
     setGenerationBusy?: (busy: boolean) => void;
     getProcessMemory?: () => Promise<{ total_working_set_mb: number; renderer_mb: number; total_private_mb: number; process_count: number }>;
     readClipboardText?: () => Promise<string>;
-    pickFileAndRead?: () => Promise<{ name?: string; path?: string; content?: string; truncated?: boolean; error?: string } | null>;
+    pickFileAndRead?: () => Promise<{ name?: string; path?: string; kind?: 'image' | 'document' | 'text'; mimeType?: string; dataUrl?: string; sizeBytes?: number; content?: string; truncated?: boolean; untrusted?: boolean; warning?: string; error?: string } | null>;
     pickFolder?: () => Promise<string | null>;
     pickExecutable?: () => Promise<{ displayName?: string; executablePath?: string; error?: string } | null>;
     openModelsFolder?: () => Promise<string>;

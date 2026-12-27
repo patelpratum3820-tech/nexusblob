@@ -29,6 +29,7 @@ pub mod orchestrator;
 pub mod projects;
 pub mod prompt_enhancer;
 pub mod rag_planner;
+pub mod model_slots;
 pub mod recipe_router;
 pub mod recovery;
 pub mod resources_limits;
@@ -135,6 +136,8 @@ pub struct AppState {
     pub model_manager: inference_runtime::ModelManager,
     /// Persistent experience-based learning, mistakes, feedback & task timelines.
     pub experiences: experience_store::SharedExperienceStore,
+    /// Explicit role-based model slots (`router`, `miniblob`, `normal`, `vision`) + non-private telemetry.
+    pub model_slots: model_slots::ModelSlotsStore,
     /// App-owned local data directory for safe exports (e.g. Learning Lab JSONL).
     pub data_dir: std::path::PathBuf,
 }
@@ -197,6 +200,7 @@ impl AppState {
                 experience_store::ExperienceStore::open_in_memory()
                     .expect("Failed to open experience store"),
             ),
+            model_slots: model_slots::ModelSlotsStore::new(),
             data_dir: std::path::PathBuf::from("backend/data"),
         }
     }
@@ -5390,6 +5394,8 @@ struct ProposeSkillRequest {
     goal: String,
     #[serde(default)]
     preferred_model: Option<String>,
+    #[serde(default)]
+    slot: Option<model_slots::ModelSlot>,
 }
 
 /// One-Box planner endpoint: returns a structured, capability-checked `SkillProposal`
@@ -5447,12 +5453,38 @@ async fn planner_propose_skill_handler(
                 .into_response();
         }
     };
-    let Some(model) = ollama_client::select_preferred_planner_model(&models, req.preferred_model.as_deref()) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "ok": false, "error": "No installed non-vision text model found in Ollama." })),
-        )
-            .into_response();
+    let slots_cfg = state.model_slots.get_config();
+    let slot_decision = model_slots::select_slot(
+        &slots_cfg,
+        &model_slots::SlotSelectionRequest {
+            task_type: "skill_proposal".into(),
+            goal: goal.to_string(),
+            requested_slot: req.slot.or(Some(model_slots::ModelSlot::Normal)),
+            explicit_model_override: req.preferred_model.clone(),
+            has_image_attachment: false,
+            has_document_attachment: false,
+        },
+    );
+    let chosen_slot = slot_decision.chosen_slot.unwrap_or(model_slots::ModelSlot::Normal);
+    let (model, keep_alive, is_override) = match slots_cfg.resolve_installed_model(
+        chosen_slot,
+        req.preferred_model.as_deref(),
+        &models,
+    ) {
+        Ok(res) => res,
+        Err(msg) => {
+            state.model_slots.record_telemetry(
+                "skill_proposal",
+                chosen_slot.as_str(),
+                slot_decision.user_override,
+                "missing_model_no_swap",
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": msg, "chosen_slot": chosen_slot })),
+            )
+                .into_response();
+        }
     };
 
     let bundle = rag_planner::build_context_bundle(&state.experiences, goal, None);
@@ -5470,13 +5502,14 @@ async fn planner_propose_skill_handler(
     let sys = rag_planner::build_planning_system_prompt(base_sys, &bundle);
 
     let started = std::time::Instant::now();
-    let chat = match ollama_client::chat_once_deterministic(
+    let chat = match ollama_client::chat_once_deterministic_with_keep_alive(
         &addr,
         &model,
         vec![
             ollama_client::OllamaChatMessage { role: "system".into(), content: sys },
             ollama_client::OllamaChatMessage { role: "user".into(), content: goal.to_string() },
         ],
+        Some(&keep_alive),
         std::time::Duration::from_secs(30),
     )
     .await
@@ -5493,24 +5526,34 @@ async fn planner_propose_skill_handler(
     let latency_ms = started.elapsed().as_millis() as u64;
 
     match adaptive_planner::parse_skill_proposal_json(&chat.content, goal) {
-        Ok(proposal) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "refused": proposal.refused,
-                "reason_code": proposal.reason_code,
-                "proposal": proposal,
-                "rag_provenance": {
-                    "target_app": bundle.target_app,
-                    "example_count": bundle.examples.len(),
-                    "context_chars": bundle.char_count,
-                    "cannot_authorize_permissions": true
-                },
-                "model": model,
-                "latency_ms": latency_ms
-            })),
-        )
-            .into_response(),
+        Ok(proposal) => {
+            state.model_slots.record_telemetry(
+                "skill_proposal",
+                chosen_slot.as_str(),
+                is_override,
+                if proposal.refused { "refused" } else { "proposed" },
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "refused": proposal.refused,
+                    "reason_code": proposal.reason_code,
+                    "proposal": proposal,
+                    "chosen_slot": chosen_slot,
+                    "keep_alive": keep_alive,
+                    "rag_provenance": {
+                        "target_app": bundle.target_app,
+                        "example_count": bundle.examples.len(),
+                        "context_chars": bundle.char_count,
+                        "cannot_authorize_permissions": true
+                    },
+                    "model": model,
+                    "latency_ms": latency_ms
+                })),
+            )
+                .into_response()
+        }
         Err(e) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({
@@ -5531,10 +5574,13 @@ struct ProposeRecipeBody {
     goal: String,
     #[serde(default)]
     preferred_model: Option<String>,
+    #[serde(default)]
+    slot: Option<model_slots::ModelSlot>,
 }
 
-/// B1: Alias cleanup -> 0ms refusal guard -> warm qwen3:4b fixed recipe slot-fill -> typed chain.
+/// B1: Alias cleanup -> 0ms refusal guard -> warm explicit slot model fixed recipe slot-fill -> typed chain.
 async fn planner_propose_recipe_handler(
+    State(state): State<AppState>,
     Json(body): Json<ProposeRecipeBody>,
 ) -> Response {
     let raw_goal = body.goal.trim().to_string();
@@ -5549,6 +5595,7 @@ async fn planner_propose_recipe_handler(
 
     // 0ms deterministic refusal guard before touching Ollama (blocks fuzzy delete/send/save).
     if let Some((code, msg)) = recipe_router::precheck_refusal_0ms(&raw_goal) {
+        state.model_slots.record_telemetry("recipe_proposal", "guard_0ms", false, "refused_0ms");
         return (
             StatusCode::OK,
             Json(serde_json::json!({
@@ -5582,12 +5629,38 @@ async fn planner_propose_recipe_handler(
                 .into_response();
         }
     };
-    let Some(model) = ollama_client::select_preferred_planner_model(&models, body.preferred_model.as_deref()) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "ok": false, "error": "No installed local Ollama model available." })),
-        )
-            .into_response();
+    let slots_cfg = state.model_slots.get_config();
+    let slot_decision = model_slots::select_slot(
+        &slots_cfg,
+        &model_slots::SlotSelectionRequest {
+            task_type: "recipe_proposal".into(),
+            goal: raw_goal.clone(),
+            requested_slot: body.slot.or(Some(model_slots::ModelSlot::Normal)),
+            explicit_model_override: body.preferred_model.clone(),
+            has_image_attachment: false,
+            has_document_attachment: false,
+        },
+    );
+    let chosen_slot = slot_decision.chosen_slot.unwrap_or(model_slots::ModelSlot::Normal);
+    let (model, keep_alive, is_override) = match slots_cfg.resolve_installed_model(
+        chosen_slot,
+        body.preferred_model.as_deref(),
+        &models,
+    ) {
+        Ok(res) => res,
+        Err(msg) => {
+            state.model_slots.record_telemetry(
+                "recipe_proposal",
+                chosen_slot.as_str(),
+                slot_decision.user_override,
+                "missing_model_no_swap",
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": msg, "chosen_slot": chosen_slot })),
+            )
+                .into_response();
+        }
     };
 
     let t0 = std::time::Instant::now();
@@ -5601,11 +5674,12 @@ async fn planner_propose_recipe_handler(
             content: normalized.clone(),
         },
     ];
-    let raw_out = match ollama_client::chat_once_with_schema(
+    let raw_out = match ollama_client::chat_once_with_schema_and_keep_alive(
         &base,
         &model,
         msgs,
         recipe_router::recipe_json_schema(),
+        Some(&keep_alive),
         std::time::Duration::from_secs(45),
     )
     .await
@@ -5639,6 +5713,13 @@ async fn planner_propose_recipe_handler(
         }
     };
 
+    state.model_slots.record_telemetry(
+        "recipe_proposal",
+        chosen_slot.as_str(),
+        is_override,
+        if chain.refused { "refused" } else { "proposed" },
+    );
+
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -5647,9 +5728,56 @@ async fn planner_propose_recipe_handler(
             "reason_code": chain.reason_code,
             "normalized_goal": normalized,
             "model": model,
+            "chosen_slot": chosen_slot,
+            "keep_alive": keep_alive,
             "latency_ms": latency_ms,
             "chain": chain,
         })),
+    )
+        .into_response()
+}
+
+async fn models_slots_get_handler(State(state): State<AppState>) -> Response {
+    let config = state.model_slots.get_config();
+    let telemetry = state.model_slots.recent_telemetry(25);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "config": config,
+            "telemetry": telemetry,
+        })),
+    )
+        .into_response()
+}
+
+async fn models_slots_set_handler(
+    State(state): State<AppState>,
+    Json(next): Json<model_slots::ModelSlotsConfig>,
+) -> Response {
+    match state.model_slots.set_config(next) {
+        Ok(saved) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "config": saved })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn models_slots_resolve_handler(
+    State(state): State<AppState>,
+    Json(req): Json<model_slots::SlotSelectionRequest>,
+) -> Response {
+    let cfg = state.model_slots.get_config();
+    let decision = model_slots::select_slot(&cfg, &req);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "decision": decision })),
     )
         .into_response()
 }
@@ -5698,12 +5826,38 @@ async fn planner_propose_chain_handler(
                 .into_response();
         }
     };
-    let Some(model) = ollama_client::select_preferred_planner_model(&models, req.preferred_model.as_deref()) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "ok": false, "error": "No installed non-vision text model found in Ollama." })),
-        )
-            .into_response();
+    let slots_cfg = state.model_slots.get_config();
+    let slot_decision = model_slots::select_slot(
+        &slots_cfg,
+        &model_slots::SlotSelectionRequest {
+            task_type: "chain_proposal".into(),
+            goal: goal.to_string(),
+            requested_slot: req.slot.or(Some(model_slots::ModelSlot::Normal)),
+            explicit_model_override: req.preferred_model.clone(),
+            has_image_attachment: false,
+            has_document_attachment: false,
+        },
+    );
+    let chosen_slot = slot_decision.chosen_slot.unwrap_or(model_slots::ModelSlot::Normal);
+    let (model, keep_alive, is_override) = match slots_cfg.resolve_installed_model(
+        chosen_slot,
+        req.preferred_model.as_deref(),
+        &models,
+    ) {
+        Ok(res) => res,
+        Err(msg) => {
+            state.model_slots.record_telemetry(
+                "chain_proposal",
+                chosen_slot.as_str(),
+                slot_decision.user_override,
+                "missing_model_no_swap",
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "ok": false, "error": msg, "chosen_slot": chosen_slot })),
+            )
+                .into_response();
+        }
     };
 
     let bundle = rag_planner::build_context_bundle(&state.experiences, goal, None);
@@ -5718,13 +5872,14 @@ async fn planner_propose_chain_handler(
     );
     let sys = rag_planner::build_planning_system_prompt(base_sys, &bundle);
     let started = std::time::Instant::now();
-    let chat = match ollama_client::chat_once_deterministic(
+    let chat = match ollama_client::chat_once_deterministic_with_keep_alive(
         &addr,
         &model,
         vec![
             ollama_client::OllamaChatMessage { role: "system".into(), content: sys },
             ollama_client::OllamaChatMessage { role: "user".into(), content: goal.to_string() },
         ],
+        Some(&keep_alive),
         std::time::Duration::from_secs(35),
     )
     .await
@@ -5741,24 +5896,34 @@ async fn planner_propose_chain_handler(
     let latency_ms = started.elapsed().as_millis() as u64;
 
     match adaptive_planner::parse_skill_chain_json(&chat.content, goal) {
-        Ok(chain) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "refused": chain.refused,
-                "reason_code": chain.reason_code,
-                "chain": chain,
-                "rag_provenance": {
-                    "target_app": bundle.target_app,
-                    "example_count": bundle.examples.len(),
-                    "context_chars": bundle.char_count,
-                    "cannot_authorize_permissions": true
-                },
-                "model": model,
-                "latency_ms": latency_ms
-            })),
-        )
-            .into_response(),
+        Ok(chain) => {
+            state.model_slots.record_telemetry(
+                "chain_proposal",
+                chosen_slot.as_str(),
+                is_override,
+                if chain.refused { "refused" } else { "proposed" },
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "refused": chain.refused,
+                    "reason_code": chain.reason_code,
+                    "chain": chain,
+                    "chosen_slot": chosen_slot,
+                    "keep_alive": keep_alive,
+                    "rag_provenance": {
+                        "target_app": bundle.target_app,
+                        "example_count": bundle.examples.len(),
+                        "context_chars": bundle.char_count,
+                        "cannot_authorize_permissions": true
+                    },
+                    "model": model,
+                    "latency_ms": latency_ms
+                })),
+            )
+                .into_response()
+        }
         Err(e) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({
@@ -6375,6 +6540,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/planner/eval-completion40", get(planner_eval_completion40_handler))
         .route("/api/planner/propose-skill", post(planner_propose_skill_handler))
         .route("/api/planner/propose-chain", post(planner_propose_chain_handler))
+        .route("/api/models/slots", get(models_slots_get_handler).post(models_slots_set_handler))
+        .route("/api/models/slots/resolve", post(models_slots_resolve_handler))
         .route("/api/planner/propose-recipe", post(planner_propose_recipe_handler))
         .route("/api/skills/run-chain", post(skill_run_chain_handler))
         .route("/api/learning-lab/report", get(learning_lab_report_handler))

@@ -13,9 +13,15 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { readVoiceSilenceSec, usePushToTalk } from '../../hooks/usePushToTalk';
-import { getModelForRole } from '../../utils/modelRoles';
+import { getModelForRole, getSlotConfig } from '../../utils/modelRoles';
 import { VoiceStatus } from '../../types';
 import { LiquidAcousticRibbon } from './LiquidAcousticRibbon';
+import {
+  ChainApprovalCard,
+  ChainProposalPayload,
+  looksLikeChainCommand,
+  proposeChainRecipeFirst,
+} from '../actions/ChainApprovalCard';
 
 interface VoiceStudioViewProps {
   onSendToChat: (text: string) => void;
@@ -38,6 +44,26 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   const [isAskingAi, setIsAskingAi] = useState(false);
   const [autoSpeakAfterTalk, setAutoSpeakAfterTalk] = useState(true);
   const [silenceSec, setSilenceSec] = useState<number>(() => readVoiceSilenceSec());
+  const [chainRes, setChainRes] = useState<ChainProposalPayload | null>(null);
+  const [chainExec, setChainExec] = useState<any | null>(null);
+  const [chainExecuting, setChainExecuting] = useState(false);
+
+  const handleApproveVoiceChain = async () => {
+    const steps = chainRes?.chain?.steps;
+    if (!chainRes || chainRes.refused || !Array.isArray(steps) || steps.length === 0) return;
+    setChainExecuting(true);
+    setStatusError(null);
+    setChainExec(null);
+    try {
+      const res = await api.universalSkills.runChain(steps);
+      setChainExec(res);
+      setStatusNote(res?.verified ? 'Chain verified.' : 'Chain halted.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Chain execution failed.');
+    } finally {
+      setChainExecuting(false);
+    }
+  };
   const [aiReply, setAiReply] = useState<{ text: string; model?: string } | null>(null);
   const [voiceTurns, setVoiceTurns] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
   const [learned, setLearned] = useState<
@@ -136,9 +162,32 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     setStatusError(null);
     setStatusNote('Asking NexusBlob AI...');
     setIsAskingAi(true);
+    setChainRes(null);
+    setChainExec(null);
     try {
-      // Route spoken commands ("open spotify and play ...", "open youtube ...", "scroll down")
-      // through the unified Rust orchestrator first, just like Chat.
+      // B1 recipe-first chain proposal for app/compound voice commands (matches One-Box).
+      // Never auto-executes; falls back to legacy orchestrator/chat only if no recipe/chain applies.
+      if (looksLikeChainCommand(question)) {
+        try {
+          const miniSlot = getSlotConfig('miniblob');
+          const proposal = await proposeChainRecipeFirst(question, miniSlot.model, 'miniblob');
+          if (proposal?.refused || (Array.isArray(proposal?.chain?.steps) && proposal.chain!.steps!.length > 0)) {
+            setChainRes(proposal);
+            const summary = proposal.refused
+              ? `Blocked: ${proposal.chain?.display_summary || proposal.reason_code || 'unsafe action'}`
+              : `Proposed ${proposal.chain!.steps!.length}-step chain. Click Approve & Run Chain to execute.`;
+            setAiReply({ text: summary, model: proposal.model || 'recipe-router' });
+            setStatusNote(proposal.refused ? 'Blocked by 0ms Safety Guard.' : 'Ready — approve chain below.');
+            await speakText(summary, false);
+            return;
+          }
+        } catch (chainErr) {
+          const msg = chainErr instanceof Error ? chainErr.message : '';
+          if (msg) setStatusError(`Chain planner warning: ${msg}`);
+        }
+      }
+
+      // Route remaining spoken commands through the unified Rust orchestrator first, just like Chat.
       try {
         const orch = await api.orchestrator.run(question, { inputSource: 'user_typed' });
         if (orch?.handled) {
@@ -479,6 +528,21 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               className="w-full rounded-2xl vision-field p-3.5 text-sm text-spatial-ink placeholder:text-spatial-muted focus:outline-none resize-none"
             />
           </div>
+
+          {(chainRes || chainExec) && (
+            <div className="mt-2">
+              <ChainApprovalCard
+                chainRes={chainRes}
+                execResult={chainExec}
+                executing={chainExecuting}
+                onApprove={() => void handleApproveVoiceChain()}
+                onDismiss={() => {
+                  setChainRes(null);
+                  setChainExec(null);
+                }}
+              />
+            </div>
+          )}
 
           {aiReply && (
             <div className="rounded-2xl vision-field border border-spatial-blue/25 p-4 space-y-2.5">
