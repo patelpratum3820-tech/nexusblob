@@ -5686,6 +5686,39 @@ async fn skill_run_chain_handler(
     (status, Json(rep)).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct Completion40Query {
+    mode: Option<String>,
+    model: Option<String>,
+}
+
+async fn planner_eval_completion40_handler(Query(q): Query<Completion40Query>) -> Response {
+    if q.mode.as_deref() == Some("live") {
+        let base = std::env::var("OLLAMA_HOST")
+            .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
+        match generalization_benchmark::run_40_task_completion_harness_live(
+            &base,
+            q.model.as_deref(),
+        )
+        .await
+        {
+            Ok(rep) => (StatusCode::OK, Json(rep)).into_response(),
+            Err(e) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "runner_mode": "live_ollama",
+                    "error": e,
+                })),
+            )
+                .into_response(),
+        }
+    } else {
+        let rep = generalization_benchmark::run_40_task_completion_harness_offline();
+        (StatusCode::OK, Json(rep)).into_response()
+    }
+}
+
 async fn planner_eval_generalization_handler(Query(q): Query<EvalLiveQuery>) -> Response {
     match generalization_benchmark::run_generalization_live_ollama(
         ollama_client::DEFAULT_OLLAMA_ADDR,
@@ -6210,6 +6243,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/planner/eval-baseline", get(planner_eval_baseline_handler))
         .route("/api/planner/eval-live", get(planner_eval_live_handler))
         .route("/api/planner/eval-generalization", get(planner_eval_generalization_handler))
+        .route("/api/planner/eval-completion40", get(planner_eval_completion40_handler))
         .route("/api/planner/propose-skill", post(planner_propose_skill_handler))
         .route("/api/planner/propose-chain", post(planner_propose_chain_handler))
         .route("/api/skills/run-chain", post(skill_run_chain_handler))
