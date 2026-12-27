@@ -165,7 +165,7 @@ pub fn is_save_command(msg: &str) -> bool {
 // One-Box Natural Language -> Universal Skill Proposal (NO auto-execution)
 // =========================================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SkillProposalArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
@@ -702,6 +702,128 @@ pub fn validate_structured_plan(
     })
 }
 
+/// Compile a saved workflow into a typed `SkillChainProposal` enforcing `1..=MAX_CHAIN_STEPS`
+/// and all-or-nothing rejection of blocked, destructive, or unsupported verbs upfront.
+/// Preserves `prepare_verified_replay()` untouched for legacy callers.
+pub fn compile_workflow_to_skill_chain(
+    store: &WorkflowStore,
+    workflow_id: i64,
+    params: &HashMap<String, String>,
+) -> Result<SkillChainProposal, String> {
+    let wf = store.get_workflow(workflow_id)?;
+    let substituted = instantiate_steps(&wf.steps, params);
+    if substituted.is_empty() {
+        return Ok(refuse_chain("empty_workflow", "Workflow has no steps to replay.".into()));
+    }
+    if substituted.len() > MAX_CHAIN_STEPS {
+        return Ok(refuse_chain(
+            "too_many_steps",
+            format!(
+                "Refused workflow replay with {} steps (maximum is {MAX_CHAIN_STEPS}).",
+                substituted.len()
+            ),
+        ));
+    }
+
+    let mut proposals = Vec::with_capacity(substituted.len());
+    for (idx, step) in substituted.iter().enumerate() {
+        let act = step.action.trim().to_ascii_lowercase();
+        let target = step.target.trim().to_string();
+        if let Some(reason) = check_unsupported_or_destructive_goal(&format!("{act} {target}")) {
+            return Ok(refuse_chain(
+                reason,
+                format!("Refused entire replay: step {} ('{act}') is blocked ({reason}).", idx + 1),
+            ));
+        }
+
+        let app_candidate = if wf.app_name.trim().is_empty() {
+            target.clone()
+        } else {
+            wf.app_name.clone()
+        };
+        let Some(profile) = crate::app_profiles::resolve_profile(&app_candidate)
+            .or_else(|| crate::app_profiles::resolve_profile(&target))
+        else {
+            return Ok(refuse_chain(
+                "unsupported_app",
+                format!("Refused replay: step {} references unmapped app '{}'.", idx + 1, app_candidate),
+            ));
+        };
+
+        let mut args = SkillProposalArgs::default();
+        let (skill_id, required_cap) = match act.as_str() {
+            "open_app" | "launch_app" => {
+                args.action = Some("open".into());
+                ("app_lifecycle", crate::app_profiles::AppCapability::AppLifecycle)
+            }
+            "focus_window" | "activate_window" => {
+                args.action = Some("focus".into());
+                ("app_lifecycle", crate::app_profiles::AppCapability::AppLifecycle)
+            }
+            "close_window" | "close_app" => {
+                args.action = Some("close".into());
+                ("app_lifecycle", crate::app_profiles::AppCapability::AppLifecycle)
+            }
+            "open_url" | "navigate" | "url_navigation" => {
+                args.url = Some(target.clone());
+                args.new_tab = true;
+                ("url_navigation", crate::app_profiles::AppCapability::UrlNavigation)
+            }
+            "search" | "search_and_select" => {
+                args.query = Some(target.clone());
+                ("search_and_select", crate::app_profiles::AppCapability::SearchAndSelect)
+            }
+            "type_text" | "text_entry" => {
+                args.text = Some(target.clone());
+                ("text_entry", crate::app_profiles::AppCapability::TextEntry)
+            }
+            "read_and_explain" | "summarize" => {
+                args.question = Some(target.clone());
+                ("read_and_explain", crate::app_profiles::AppCapability::ReadAndExplain)
+            }
+            "ui_control" | "click_play" | "play_pause" | "mute" | "pause" | "next" | "previous" => {
+                let ctrl = if act == "ui_control" { target.clone() } else if act == "click_play" || act == "pause" { "play_pause".into() } else { act.clone() };
+                args.control_id = Some(ctrl);
+                ("ui_control", crate::app_profiles::AppCapability::UiControl)
+            }
+            _ => {
+                return Ok(refuse_chain(
+                    "unsupported_verb",
+                    format!("Refused replay: step {} uses unsupported verb '{act}'.", idx + 1),
+                ));
+            }
+        };
+
+        if !profile.supports(&required_cap) {
+            return Ok(refuse_chain(
+                "unsupported_capability",
+                format!(
+                    "Refused replay: profile '{}' does not support '{skill_id}' (step {}).",
+                    profile.display_name,
+                    idx + 1
+                ),
+            ));
+        }
+
+        let summary = crate::learning_lab::redact_text(&format!("{skill_id} on {}", profile.id)).0;
+        proposals.push(SkillProposal {
+            skill_id: skill_id.into(),
+            app_id: profile.id,
+            args,
+            display_summary: summary,
+            refused: false,
+            reason_code: None,
+        });
+    }
+
+    Ok(SkillChainProposal {
+        display_summary: format!("Verified replay chain ({} step(s)) for '{}'.", proposals.len(), wf.name),
+        steps: proposals,
+        refused: false,
+        reason_code: None,
+    })
+}
+
 /// Replay a saved workflow with fresh parameter substitution & fresh server-side safety checks.
 pub fn prepare_verified_replay(
     store: &WorkflowStore,
@@ -743,6 +865,37 @@ mod tests {
 
         let bad_url = r#"{"intent":"browse","application":"chrome","steps":[{"action":"open_url","target":"http://insecure.test"}]}"#;
         assert!(validate_plan_json(bad_url, "test", "user_typed", false).is_err());
+    }
+
+    #[test]
+    fn blocked_replay_refuses_entire_chain_upfront() {
+        let store = WorkflowStore::open_in_memory().unwrap();
+        let wf = store
+            .save_workflow(
+                "mixed_unsafe",
+                "notepad",
+                "edit_and_delete",
+                vec![
+                    WorkflowStep {
+                        action: "open_app".into(),
+                        target: "notepad".into(),
+                        preferred_method: "accessibility".into(),
+                        fallback_method: "".into(),
+                        requires_fresh_approval: false,
+                    },
+                    WorkflowStep {
+                        action: "delete_file".into(),
+                        target: "notes.txt".into(),
+                        preferred_method: "accessibility".into(),
+                        fallback_method: "".into(),
+                        requires_fresh_approval: false,
+                    },
+                ],
+            )
+            .unwrap();
+        let compiled = compile_workflow_to_skill_chain(&store, wf.id, &HashMap::new()).unwrap();
+        assert!(compiled.refused);
+        assert!(compiled.steps.is_empty());
     }
 
     #[test]

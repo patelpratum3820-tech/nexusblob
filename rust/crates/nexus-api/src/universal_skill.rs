@@ -5184,3 +5184,227 @@ mod batch2_tests {
         assert!(!r_stop.ok && !r_stop.verified);
     }
 }
+
+// ============================================================================
+// Batch 3: 4-Gate Verification-Gated Workflow Replay Bridge
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayGateResult {
+    pub report: SkillChainReport,
+    /// `true` ONLY when every step succeeded, verified (`verified == true`),
+    /// no step was `UNKNOWN`/blocked/stopped, and `!contains_untrusted_read`.
+    pub eligible_for_confidence_promotion: bool,
+}
+
+/// Execute a compiled workflow skill chain through all 4 mandatory gates:
+/// 1. Safety gate (`safety_gateway` rejects untrusted sources or blocked operations)
+/// 2. Idempotency / `UNKNOWN` guard (`prior_status == "unknown"` is NEVER blindly retried)
+/// 3. `EmergencyStop` + physical `VK_ESCAPE` check before every step
+/// 4. Postcondition verification gate (`verified == true` on every step before promotion)
+pub fn execute_verification_gated_replay<E, P, F>(
+    steps: &[crate::adaptive_planner::SkillProposal],
+    input_source: &str,
+    prior_status: P,
+    executor: &E,
+    is_stopped: F,
+) -> ReplayGateResult
+where
+    E: ChainStepExecutor,
+    P: Fn(usize, &crate::adaptive_planner::SkillProposal) -> Option<String>,
+    F: Fn() -> bool,
+{
+    let max = crate::adaptive_planner::MAX_CHAIN_STEPS;
+    let contains_untrusted_read = steps.iter().any(|s| s.skill_id == "read_and_explain");
+    if steps.is_empty() || steps.len() > max {
+        return ReplayGateResult {
+            report: SkillChainReport {
+                ok: false,
+                verified: false,
+                blocked: true,
+                contains_untrusted_read,
+                completed_steps: 0,
+                total_steps: steps.len(),
+                halted_at_step: None,
+                results: Vec::new(),
+                final_summary: None,
+                final_summary_error: None,
+                detail: format!("Replay chain must contain between 1 and {max} steps."),
+            },
+            eligible_for_confidence_promotion: false,
+        };
+    }
+
+    let mut results = Vec::with_capacity(steps.len());
+    for (idx, step) in steps.iter().enumerate() {
+        // Gate 3: EmergencyStop + physical ESC
+        if is_stopped() || is_physical_esc_down() {
+            return ReplayGateResult {
+                report: SkillChainReport {
+                    ok: false,
+                    verified: false,
+                    blocked: false,
+                    contains_untrusted_read,
+                    completed_steps: results.len(),
+                    total_steps: steps.len(),
+                    halted_at_step: Some(idx + 1),
+                    results,
+                    final_summary: None,
+                    final_summary_error: None,
+                    detail: format!("Emergency stop triggered before replay step {}.", idx + 1),
+                },
+                eligible_for_confidence_promotion: false,
+            };
+        }
+
+        // Gate 2: UNKNOWN action state must NEVER be blindly retried
+        if let Some(st) = prior_status(idx, step) {
+            if st.eq_ignore_ascii_case("unknown") {
+                return ReplayGateResult {
+                    report: SkillChainReport {
+                        ok: false,
+                        verified: false,
+                        blocked: true,
+                        contains_untrusted_read,
+                        completed_steps: results.len(),
+                        total_steps: steps.len(),
+                        halted_at_step: Some(idx + 1),
+                        results,
+                        final_summary: None,
+                        final_summary_error: None,
+                        detail: format!(
+                            "Refused blind retry of replay step {}: prior action state is UNKNOWN.",
+                            idx + 1
+                        ),
+                    },
+                    eligible_for_confidence_promotion: false,
+                };
+            }
+        }
+
+        // Gate 1: safety_gateway evaluation
+        let gw = evaluate_action(&ActionEvaluationRequest {
+            input_source: input_source.to_string(),
+            user_task: format!("replay {} on {}", step.skill_id, step.app_id),
+            intended_operation: step.skill_id.clone(),
+            target_label: step.skill_id.clone(),
+            target_object: step.app_id.clone(),
+            explicit_fresh_approval: false,
+        });
+        if gw.decision == "block" {
+            return ReplayGateResult {
+                report: SkillChainReport {
+                    ok: false,
+                    verified: false,
+                    blocked: true,
+                    contains_untrusted_read,
+                    completed_steps: results.len(),
+                    total_steps: steps.len(),
+                    halted_at_step: Some(idx + 1),
+                    results,
+                    final_summary: None,
+                    final_summary_error: None,
+                    detail: format!("Safety gateway blocked replay step {}: {}", idx + 1, gw.reason),
+                },
+                eligible_for_confidence_promotion: false,
+            };
+        }
+
+        // Execute step & Gate 4: strict postcondition verification
+        let r = executor.execute_step(idx, step);
+        let failed = !r.ok || !r.verified;
+        let blocked = r.blocked;
+        results.push(r);
+        if failed {
+            return ReplayGateResult {
+                report: SkillChainReport {
+                    ok: false,
+                    verified: false,
+                    blocked,
+                    contains_untrusted_read,
+                    completed_steps: results.len(),
+                    total_steps: steps.len(),
+                    halted_at_step: Some(idx + 1),
+                    results,
+                    final_summary: None,
+                    final_summary_error: None,
+                    detail: format!("Replay halted at step {} (unverified or failed).", idx + 1),
+                },
+                eligible_for_confidence_promotion: false,
+            };
+        }
+    }
+
+    ReplayGateResult {
+        report: SkillChainReport {
+            ok: true,
+            verified: true,
+            blocked: false,
+            contains_untrusted_read,
+            completed_steps: results.len(),
+            total_steps: steps.len(),
+            halted_at_step: None,
+            results,
+            final_summary: None,
+            final_summary_error: None,
+            detail: "All replay steps passed all 4 gates and verified.".into(),
+        },
+        eligible_for_confidence_promotion: !contains_untrusted_read,
+    }
+}
+
+#[cfg(test)]
+mod batch3_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct CountingExec {
+        calls: Cell<usize>,
+        verify_ok: bool,
+    }
+
+    impl ChainStepExecutor for CountingExec {
+        fn execute_step(&self, idx: usize, step: &crate::adaptive_planner::SkillProposal) -> ChainStepResult {
+            self.calls.set(self.calls.get() + 1);
+            ChainStepResult {
+                step_number: idx + 1,
+                skill_id: step.skill_id.clone(),
+                app_id: step.app_id.clone(),
+                ok: true,
+                verified: self.verify_ok,
+                blocked: false,
+                detail: "mock".into(),
+                summary: None,
+                summary_error: None,
+                before_state: None,
+                after_state: None,
+                untrusted_ui_data: false,
+                redaction_count: 0,
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_action_state_is_never_blindly_retried() {
+        let step = crate::adaptive_planner::SkillProposal {
+            skill_id: "app_lifecycle".into(),
+            app_id: "notepad".into(),
+            args: crate::adaptive_planner::SkillProposalArgs::default(),
+            display_summary: "open notepad".into(),
+            refused: false,
+            reason_code: None,
+        };
+        let exec = CountingExec { calls: Cell::new(0), verify_ok: true };
+        let res = execute_verification_gated_replay(
+            &[step],
+            "user_typed",
+            |_idx, _s| Some("unknown".into()),
+            &exec,
+            || false,
+        );
+        assert_eq!(exec.calls.get(), 0, "UNKNOWN step must never be executed blindly");
+        assert!(res.report.blocked);
+        assert!(!res.report.verified);
+        assert!(!res.eligible_for_confidence_promotion);
+    }
+}

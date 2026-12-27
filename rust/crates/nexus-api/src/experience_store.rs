@@ -681,6 +681,38 @@ impl ExperienceStore {
         .map_err(|e| format!("Load feedback failed: {e}"))
     }
 
+    /// Record a workflow replay outcome with strict verification & non-persistence gating.
+    /// Zero SQLite schema changes:
+    /// - When `contains_untrusted_read` is `true`, refuses to persist or promote anything.
+    /// - When `!verified` or `verification_evidence` is empty, refuses to increment rule confidence.
+    pub fn record_replay_outcome_gated(
+        &self,
+        task_category: &str,
+        app_context: &str,
+        method: &str,
+        verification_evidence: &str,
+        verified: bool,
+        contains_untrusted_read: bool,
+        source_task_id: Option<&str>,
+    ) -> Result<Option<LearningRuleRecord>, String> {
+        if contains_untrusted_read {
+            return Ok(None);
+        }
+        if !verified || verification_evidence.trim().is_empty() {
+            return Ok(None);
+        }
+        let rule = self.promote_verified_rule(
+            task_category,
+            app_context,
+            "replay",
+            method,
+            verification_evidence,
+            true,
+            source_task_id,
+        )?;
+        Ok(Some(rule))
+    }
+
     /// Promote a verified recovery strategy into a reusable learning rule.
     /// STRICT GUARD: refuses unverified failures/assumptions.
     pub fn promote_verified_rule(
@@ -1053,6 +1085,38 @@ mod tests {
         assert!(store.delete_rule(rule.id).unwrap());
         assert!(store.list_rules().unwrap().is_empty());
         assert!(store.delete_experience("t-chrome-fail").unwrap());
+    }
+
+    #[test]
+    fn confidence_only_increments_when_verified_true() {
+        let store = ExperienceStore::open_in_memory().unwrap();
+        // Unverified replay must NOT create or increment any rule.
+        let r0 = store
+            .record_replay_outcome_gated("workflow_replay", "notepad", "app_lifecycle", "ev", false, false, None)
+            .unwrap();
+        assert!(r0.is_none());
+        assert!(store.list_rules().unwrap().is_empty());
+
+        // Untrusted read replay must NOT persist or promote even when verified=true.
+        let r_untrusted = store
+            .record_replay_outcome_gated("workflow_replay", "gmail", "read_and_explain", "ev", true, true, None)
+            .unwrap();
+        assert!(r_untrusted.is_none());
+        assert!(store.list_rules().unwrap().is_empty());
+
+        // First verified trusted replay promotes rule at 0.75.
+        let r1 = store
+            .record_replay_outcome_gated("workflow_replay", "notepad", "app_lifecycle", "window_verified", true, false, Some("t1"))
+            .unwrap()
+            .expect("verified replay must promote rule");
+        assert!((r1.confidence - 0.75).abs() < 1e-6);
+
+        // Second verified trusted replay increments confidence to 0.80.
+        let r2 = store
+            .record_replay_outcome_gated("workflow_replay", "notepad", "app_lifecycle", "window_verified", true, false, Some("t2"))
+            .unwrap()
+            .unwrap();
+        assert!(r2.confidence > r1.confidence);
     }
 
     #[test]

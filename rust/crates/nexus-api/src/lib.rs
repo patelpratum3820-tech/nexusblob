@@ -3124,6 +3124,86 @@ async fn execute_workflow_steps(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct ReplayVerifiedBody {
+    #[serde(default)]
+    params: std::collections::HashMap<String, String>,
+    #[serde(default = "default_replay_source")]
+    input_source: String,
+    #[serde(default = "default_replay_cdp_port")]
+    cdp_port: u16,
+}
+fn default_replay_source() -> String { "user_typed".into() }
+fn default_replay_cdp_port() -> u16 { 9222 }
+
+async fn workflows_replay_verified(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<ReplayVerifiedBody>,
+) -> Response {
+    let compiled = match adaptive_planner::compile_workflow_to_skill_chain(&state.workflows, id, &body.params) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "verified": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+    if compiled.refused {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "verified": false,
+                "refused": true,
+                "reason_code": compiled.reason_code,
+                "detail": compiled.display_summary,
+            })),
+        )
+            .into_response();
+    }
+    let req = universal_skill::SkillChainRequest {
+        steps: compiled.steps,
+        input_source: body.input_source,
+        cdp_port: body.cdp_port,
+    };
+    let stop_flag = state.computer.emergency_stop.clone();
+    let rep = universal_skill::execute_live_skill_chain(&req, &state.computer, move || {
+        stop_flag.is_stopped()
+    })
+    .await;
+    let first_app = req.steps.first().map(|s| s.app_id.as_str()).unwrap_or("unknown");
+    let first_skill = req.steps.first().map(|s| s.skill_id.as_str()).unwrap_or("workflow_replay");
+    let promoted = state
+        .experiences
+        .record_replay_outcome_gated(
+            "workflow_replay",
+            first_app,
+            first_skill,
+            &rep.detail,
+            rep.ok && rep.verified,
+            rep.contains_untrusted_read,
+            None,
+        )
+        .ok()
+        .flatten();
+    let status = if rep.blocked { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+    (
+        status,
+        Json(serde_json::json!({
+            "ok": rep.ok,
+            "verified": rep.verified,
+            "blocked": rep.blocked,
+            "contains_untrusted_read": rep.contains_untrusted_read,
+            "confidence_promoted": promoted.is_some(),
+            "report": rep,
+        })),
+    )
+        .into_response()
+}
+
 async fn workflows_replay(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -6102,6 +6182,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/workflows/{id}", delete(workflows_delete))
         .route("/api/workflows/{id}/instantiate", post(workflows_instantiate))
         .route("/api/workflows/{id}/replay", post(workflows_replay))
+        .route("/api/workflows/{id}/replay-verified", post(workflows_replay_verified))
         .route("/api/workflows/runs/{run_id}/approve", post(workflows_run_approve))
         .route("/api/workflows/{id}/runs", get(workflows_runs))
         .route("/api/workflows/{id}/outcome", post(workflows_outcome))
