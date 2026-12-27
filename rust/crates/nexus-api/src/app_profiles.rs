@@ -22,6 +22,7 @@ pub enum AppCapability {
     TextEntry,
     ReadAndExplain,
     UiControl,
+    AppLifecycle,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,7 +113,7 @@ pub fn settings_profile() -> AppProfile {
         display_name: "Windows Settings".into(),
         aliases: vec!["windows settings".into(), "windows_settings".into(), "ms-settings".into()],
         channel: ChannelKind::UiaDesktop,
-        capabilities: vec![AppCapability::SearchAndSelect],
+        capabilities: vec![AppCapability::SearchAndSelect, AppCapability::AppLifecycle],
         window_hints: vec!["settings".into(), "systemsettings".into()],
         search_hints: vec!["find a setting".into(), "search".into()],
         always_noise_labels: vec!["ad".into(), "sponsored".into(), "advertisement".into()],
@@ -127,7 +128,11 @@ pub fn spotify_profile() -> AppProfile {
         display_name: "Spotify".into(),
         aliases: vec!["spotify desktop".into()],
         channel: ChannelKind::UiaDesktop,
-        capabilities: vec![AppCapability::SearchAndSelect, AppCapability::UiControl],
+        capabilities: vec![
+            AppCapability::SearchAndSelect,
+            AppCapability::UiControl,
+            AppCapability::AppLifecycle,
+        ],
         window_hints: vec!["spotify".into()],
         search_hints: vec!["search".into(), "what do you want to play".into()],
         always_noise_labels: vec!["ad".into(), "sponsored".into(), "advertisement".into()],
@@ -174,6 +179,7 @@ pub fn notepad_profile() -> AppProfile {
             AppCapability::TextEntry,
             AppCapability::TabManagement,
             AppCapability::ReadAndExplain,
+            AppCapability::AppLifecycle,
         ],
         window_hints: vec!["notepad".into()],
         search_hints: vec![],
@@ -323,6 +329,7 @@ pub fn vscode_profile() -> AppProfile {
         capabilities: vec![
             AppCapability::SearchAndSelect,
             AppCapability::ReadAndExplain,
+            AppCapability::AppLifecycle,
         ],
         window_hints: vec!["visual studio code".into(), "vscode".into()],
         search_hints: vec!["command palette".into(), "search".into()],
@@ -341,6 +348,7 @@ pub fn file_explorer_profile() -> AppProfile {
         capabilities: vec![
             AppCapability::SearchAndSelect,
             AppCapability::ReadAndExplain,
+            AppCapability::AppLifecycle,
         ],
         window_hints: vec!["file explorer".into(), "explorer".into()],
         search_hints: vec!["search".into(), "address".into()],
