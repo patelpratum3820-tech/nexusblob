@@ -66,6 +66,9 @@ interface Message {
   supersededByBranchId?: string | null;
   status?: 'completed' | 'failed' | 'cancelled' | 'generating' | 'outdated' | 'superseded' | 'deleted';
   contextMeta?: ScreenContextMetadata | null;
+  /** In-memory preview thumbnail for the current session only (never persisted to SQLite/localStorage). */
+  localPreviewUrl?: string | null;
+  localPreviewLabel?: string | null;
   planCard?: {
     planId: string;
     steps: Level2PlanStep[];
@@ -250,6 +253,9 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     sizeBytes?: number;
   } | null>(null);
   const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
+  const [promptMakerOn, setPromptMakerOn] = useState(false);
+  const [enhancingPrompt, setEnhancingPrompt] = useState(false);
+  const [promptMakerNote, setPromptMakerNote] = useState<string | null>(null);
 
   const handleApproveChatChain = async () => {
     const steps = chainRes?.chain?.steps;
@@ -594,7 +600,8 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
           .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
         let streamedText = '';
-        let streamedModel = 'moondream:latest';
+        const visionSlotModel = readModelSlots().vision.model;
+        let streamedModel = visionSlotModel;
         const offStream = window.nexusAPI.companion.onVisionStreamEvent?.((evt) => {
           if (!evt || evt.requestId !== requestId) return;
           if (evt.captureId && evt.captureId !== attachedScreenContext.captureId) return;
@@ -623,6 +630,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             captureId: attachedScreenContext.captureId,
             prompt: promptText,
             requestId,
+            modelName: visionSlotModel,
             retentionMode: attachedScreenContext.retentionMode || 'ttl_5m',
             history: visionHistory,
           });
@@ -717,6 +725,77 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId ? { ...m, content: errContent, status: 'failed' } : m
+          )
+        );
+        return;
+      }
+    }
+
+    // Paperclip image attachment -> send actual image bytes to Vision slot (never persist dataUrl to SQLite).
+    if (attachedImage?.dataUrl) {
+      const visionModel = readModelSlots().vision.model;
+      const reqId = `vis-att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        const vRes = await api.ai.askVisionImage({
+          dataUrl: attachedImage.dataUrl,
+          prompt: promptText,
+          modelName: visionModel,
+          requestId: reqId,
+        });
+        const replyStr = String(vRes?.reply || '').trim();
+        if (replyStr) {
+          const usedModel = vRes?.model || visionModel;
+          const usedTps = vRes?.usage?.tokens_per_second;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    content: replyStr,
+                    model: usedModel,
+                    provider: vRes?.provider || 'ollama',
+                    isMock: Boolean(vRes?.is_mock_response),
+                    tps: usedTps,
+                    status: 'completed',
+                  }
+                : m
+            )
+          );
+          if (convId) {
+            try {
+              const saved = await api.conversations.appendMessage(convId, {
+                role: 'assistant',
+                content: replyStr,
+                model_name: usedModel,
+                provider: vRes?.provider || 'ollama',
+                tokens_per_second: usedTps,
+                branch_id: targetBranchId,
+                status: 'completed',
+              });
+              if (saved?.id) {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantMsgId ? { ...m, id: String(saved.id) } : m))
+                );
+              }
+              onConversationUpdated();
+            } catch (_) {}
+          }
+          return;
+        }
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, content: `[Notice: ${vRes?.error || 'Vision request returned no reply.'}]`, status: 'failed' }
+              : m
+          )
+        );
+        return;
+      } catch (err: any) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, content: `[Notice: ${err?.message || 'Image vision request failed.'}]`, status: 'failed' }
+              : m
           )
         );
         return;
@@ -1259,18 +1338,46 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
   const handleSend = async (overridePrompt?: string, forceUserTyped: boolean = false) => {
     const promptText = (overridePrompt ?? input).trim();
-    if (!promptText || isBusy) return;
+    if (!promptText || isBusy || enhancingPrompt) return;
     onDismissSwitchError();
+
+    // Prompt Maker mode (advisory-only): enhance draft in composer via existing /api/rust/ai/enhance-prompt.
+    if (promptMakerOn && overridePrompt === undefined) {
+      setEnhancingPrompt(true);
+      setPromptMakerNote(null);
+      try {
+        const normalModel = readModelSlots().normal.model;
+        const res = await api.rustAi.enhancePrompt(promptText, normalModel, true);
+        const improved = String(res?.enhanced_prompt || '').trim();
+        if (improved) {
+          setInput(improved);
+          setPromptMakerOn(false);
+          setPromptMakerNote('Enhanced (advisory-only) — review, copy, or press Send.');
+        } else {
+          setPromptMakerNote('Could not improve prompt; original kept.');
+        }
+      } catch (err: any) {
+        setPromptMakerNote(err?.message || 'Prompt Maker unavailable.');
+      } finally {
+        setEnhancingPrompt(false);
+      }
+      return;
+    }
+    setPromptMakerNote(null);
 
     const isDirectUserTyped = (overridePrompt === undefined || forceUserTyped) && !nonActionDraftRef.current;
     nonActionDraftRef.current = false;
     persistDraft(activeConversationId, '');
 
+    const sendPreviewUrl = attachedImage?.dataUrl || attachedScreenContext?.previewDataUrl || null;
+    const sendPreviewLabel = attachedImage?.name || attachedScreenContext?.sourceLabel || null;
     const userMsg: Message = {
       id: `msg-${Date.now()}`,
       role: 'user',
       content: promptText,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      localPreviewUrl: sendPreviewUrl,
+      localPreviewLabel: sendPreviewLabel,
       contextMeta: attachedScreenContext?.captureId
         ? {
             capture_id: attachedScreenContext.captureId,
@@ -1298,6 +1405,9 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     const priorHistory = messages;
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
     if (!overridePrompt) setInput('');
+    // Clear attached image/screen preview from the composer box immediately so it moves up with the prompt.
+    if (attachedImage) setAttachedImage(null);
+    if (attachedScreenContext) onClearScreenContext?.();
 
     isSendingRef.current = true;
     setIsGenerating(true);
@@ -1500,6 +1610,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         expiresAt: conf.expiresAt ?? res.capture.expiresAt ?? null,
         stale: false,
         warningText: null,
+        previewDataUrl: (res.capture as any).previewDataUrl || null,
       });
     } catch (err: any) {
       setScreenContextNotice(err?.message || 'Screen capture failed.');
@@ -1733,6 +1844,14 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                     </div>
                   ) : (
                     <>
+                      {m.localPreviewUrl && (
+                        <img
+                          src={m.localPreviewUrl}
+                          alt={m.localPreviewLabel || 'Attached preview'}
+                          className="max-w-[240px] max-h-40 rounded-2xl object-cover border border-black/15 dark:border-white/15 shadow-md bg-black/20"
+                          title={`${m.localPreviewLabel || 'Image'} · Vision · untrusted · not saved`}
+                        />
+                      )}
                       <div className="max-w-xl px-5 py-3.5 rounded-2xl bg-[#1D1D1F] dark:bg-spatial-blue text-white text-sm leading-relaxed shadow-md whitespace-pre-wrap">
                         {m.content}
                       </div>
@@ -2194,96 +2313,6 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
       {/* Bottom Detached Floating Smoked-Glass Composer Zone */}
       <div className="px-6 pb-5 pt-2 max-w-3xl mx-auto w-full space-y-2.5 shrink-0">
-        {attachedImage && (
-          <div className="vision-pill rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Camera className="w-4 h-4 text-spatial-teal shrink-0" />
-              <div className="min-w-0">
-                <div className="font-semibold text-spatial-ink truncate">
-                  Screen Context: {attachedImage.name}
-                  {attachedImage.sizeBytes
-                    ? ` (${Math.max(1, Math.round(attachedImage.sizeBytes / 1024))} KB)`
-                    : ''}
-                </div>
-                <div className="text-[11px] text-spatial-muted truncate">
-                  Vision slot (on-demand · untrusted · not saved to SQLite)
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => setAttachedImage(null)}
-              className="px-2.5 py-1 rounded-full vision-field text-spatial-red font-medium hover:opacity-80 disabled:opacity-40 shrink-0"
-            >
-              Remove
-            </button>
-          </div>
-        )}
-
-        {attachmentWarning && (
-          <div className="vision-pill rounded-2xl px-4 py-2 flex items-center justify-between gap-3 text-xs border border-amber-500/30">
-            <span className="text-spatial-amber truncate">{attachmentWarning}</span>
-            <button
-              type="button"
-              onClick={() => setAttachmentWarning(null)}
-              className="text-spatial-muted hover:text-spatial-ink shrink-0"
-              aria-label="Dismiss attachment warning"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        {attachedScreenContext && (
-          <div className="vision-pill rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Camera className="w-4 h-4 text-spatial-teal shrink-0" />
-              <div className="min-w-0">
-                <div className="font-semibold text-spatial-ink truncate">
-                  Screen Context: {attachedScreenContext.sourceLabel}
-                  {attachedScreenContext.width && attachedScreenContext.height
-                    ? ` (${attachedScreenContext.width}×${attachedScreenContext.height})`
-                    : ''}
-                </div>
-                <div className="text-[11px] text-spatial-muted truncate">
-                  {screenContextNotice ||
-                    attachedScreenContext.warningText ||
-                    (attachedScreenContext.answerSummary
-                      ? `From MINI BLOB: "${attachedScreenContext.answerSummary.slice(0, 72)}..."`
-                      : 'Confirmed in local RAM · Follow-up questions use this capture')}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {window.nexusAPI?.companion?.captureScreen && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleAttachScreenFromChat()}
-                  className="px-2.5 py-1 rounded-full vision-field text-spatial-ink font-medium hover:opacity-80 disabled:opacity-40"
-                >
-                  Retake
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => {
-                  if (attachedScreenContext.captureId) {
-                    void window.nexusAPI?.companion?.captureDiscard?.(attachedScreenContext.captureId);
-                  }
-                  setScreenContextNotice(null);
-                  onClearScreenContext?.();
-                }}
-                className="px-2.5 py-1 rounded-full vision-field text-spatial-red font-medium hover:opacity-80 disabled:opacity-40"
-              >
-                Clear Context
-              </button>
-            </div>
-          </div>
-        )}
-
         {messages.length === 0 && (
           <div className="flex items-center justify-center flex-wrap gap-2">
             {promptPills.map((pill) => (
@@ -2339,7 +2368,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
           />
         )}
 
-        <div className="vision-composer rounded-full px-4 py-2 flex items-center gap-2.5 relative">
+        <div className="vision-composer rounded-3xl px-4 pt-3 pb-2.5 flex flex-col gap-2 relative">
           <input
             ref={fileInputRef}
             type="file"
@@ -2347,59 +2376,121 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             onChange={(e) => void handleBrowserFileChange(e)}
           />
 
-          <div className="relative" ref={helperMenuRef}>
-            <button
-              type="button"
-              onClick={() => setHelperMenuOpen((o) => !o)}
-              className="p-1.5 text-code-muted hover:text-code-ink rounded-full hover:bg-white/10 transition-colors shrink-0"
-              title="File, Clipboard, and Discovery Helpers"
-            >
-              <Paperclip className="w-4 h-4" />
-            </button>
-
-            {helperMenuOpen && (
-              <div className="absolute left-0 bottom-12 w-56 rounded-2xl vision-pill p-1.5 z-40 space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => void handleExplainSelectedFile()}
-                  className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
+          {/* Top row: compact attachment previews inside the dark composer card */}
+          {(attachedImage || attachedScreenContext || attachmentWarning) && (
+            <div className="flex items-center flex-wrap gap-2 pb-1 border-b border-white/10">
+              {attachedImage && (
+                <div
+                  className="relative group shrink-0"
+                  title={`${attachedImage.name}${
+                    attachedImage.sizeBytes ? ` (${Math.max(1, Math.round(attachedImage.sizeBytes / 1024))} KB)` : ''
+                  } · Vision slot (on-demand · untrusted · not saved)`}
                 >
-                  <FileText className="w-3.5 h-3.5 text-spatial-teal" />
-                  <span>Explain Selected File</span>
-                </button>
-                {window.nexusAPI?.companion?.captureScreen && (
+                  <img
+                    src={attachedImage.dataUrl}
+                    alt={attachedImage.name}
+                    className="w-16 h-16 rounded-2xl object-cover border border-white/15 bg-black/30"
+                  />
                   <button
                     type="button"
-                    onClick={() => void handleAttachScreenFromChat()}
-                    className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
+                    disabled={isBusy}
+                    onClick={() => setAttachedImage(null)}
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/85 text-white border border-white/25 hover:bg-red-600 flex items-center justify-center disabled:opacity-40 transition-colors"
+                    aria-label="Remove attached image"
+                    title="Remove image"
                   >
-                    <Camera className="w-3.5 h-3.5 text-spatial-teal" />
-                    <span>Capture Screen Context</span>
+                    <X className="w-3 h-3" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleExplainClipboard()}
-                  className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
-                >
-                  <Clipboard className="w-3.5 h-3.5 text-spatial-teal" />
-                  <span>Explain Clipboard</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHelperMenuOpen(false);
-                    onStartDiscovery();
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-spatial-green" />
-                  <span>Start Project Discovery</span>
-                </button>
-              </div>
-            )}
-          </div>
+                  <span className="absolute bottom-1 left-1 right-1 px-1.5 py-0.5 rounded-md bg-black/70 text-[9px] font-mono text-white/90 text-center truncate pointer-events-none">
+                    Vision
+                  </span>
+                </div>
+              )}
 
+              {attachedScreenContext && (
+                <div
+                  className="flex items-center gap-2 rounded-2xl bg-white/[0.08] border border-white/12 pl-2.5 pr-2 py-1.5 text-xs text-code-ink max-w-full"
+                  title={
+                    screenContextNotice ||
+                    attachedScreenContext.warningText ||
+                    'Vision · untrusted · not saved (confirmed in local RAM)'
+                  }
+                >
+                  {attachedScreenContext.previewDataUrl ? (
+                    <img
+                      src={attachedScreenContext.previewDataUrl}
+                      alt={attachedScreenContext.sourceLabel}
+                      className="w-16 h-12 rounded-xl object-cover border border-white/15 bg-black/35 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-xl bg-black/35 border border-white/15 flex items-center justify-center shrink-0">
+                      <Camera className="w-4 h-4 text-spatial-teal" />
+                    </div>
+                  )}
+                  <div className="min-w-0 max-w-[260px]">
+                    <div className="font-medium text-xs text-code-ink truncate">
+                      Screen Context: {attachedScreenContext.sourceLabel}
+                      {attachedScreenContext.width && attachedScreenContext.height
+                        ? ` (${attachedScreenContext.width}×${attachedScreenContext.height})`
+                        : ''}
+                    </div>
+                    <div className="text-[10px] text-code-muted truncate">
+                      Vision · untrusted · not saved
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0 ml-1">
+                    {window.nexusAPI?.companion?.captureScreen && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleAttachScreenFromChat()}
+                        className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-[10px] text-code-ink font-medium disabled:opacity-40"
+                        title="Retake screen capture"
+                      >
+                        Retake
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        if (attachedScreenContext.captureId) {
+                          void window.nexusAPI?.companion?.captureDiscard?.(attachedScreenContext.captureId);
+                        }
+                        setScreenContextNotice(null);
+                        onClearScreenContext?.();
+                      }}
+                      className="w-5 h-5 rounded-full bg-black/50 hover:bg-red-600/80 text-white/90 flex items-center justify-center disabled:opacity-40"
+                      aria-label="Clear screen context"
+                      title="Clear Context"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {attachmentWarning && (
+                <div
+                  className="flex items-center gap-1.5 rounded-2xl bg-amber-500/15 border border-amber-400/30 px-2.5 py-1.5 text-[11px] text-amber-200 max-w-full"
+                  title={attachmentWarning}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                  <span className="truncate">{attachmentWarning}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachmentWarning(null)}
+                    className="ml-0.5 text-amber-200/80 hover:text-white shrink-0"
+                    aria-label="Dismiss attachment warning"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Middle row: text input directly underneath attachment preview */}
           <textarea
             rows={1}
             value={input}
@@ -2415,52 +2506,158 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                 ? `Generating with ${activeSpec.display_name}... (type your next prompt)`
                 : 'Ask NexusBlob anything... (or press Alt+V for Voice)'
             }
-            className="flex-1 bg-transparent border-none text-sm text-code-ink placeholder:text-code-muted py-1.5 focus:outline-none resize-none max-h-28"
+            className="w-full bg-transparent border-none text-sm text-code-ink placeholder:text-code-muted py-1 focus:outline-none resize-none max-h-32"
           />
 
-          <button
-            type="button"
-            onClick={ptt.toggleRecording}
-            disabled={isBusy || ptt.isTranscribing}
-            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-              ptt.isRecording
-                ? 'bg-spatial-red-fill text-white animate-pulse'
-                : ptt.isTranscribing
-                ? 'bg-amber-500/25 text-amber-300'
-                : 'bg-white/10 text-code-accent hover:bg-white/20'
-            } disabled:opacity-30`}
-            title={
-              ptt.isRecording
-                ? 'Stop recording & transcribe (Alt+V)'
-                : ptt.isTranscribing
-                ? 'Transcribing offline...'
-                : 'Push-to-Talk voice input (Alt+V)'
-            }
-          >
-            {ptt.isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
+          {/* Bottom row: Paperclip/+ on left, Mic + Send arrow on right */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 relative" ref={helperMenuRef}>
+              <button
+                type="button"
+                onClick={() => setHelperMenuOpen((o) => !o)}
+                className="p-1.5 text-code-muted hover:text-code-ink rounded-full hover:bg-white/10 transition-colors shrink-0"
+                title="File, Clipboard, and Discovery Helpers"
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
 
-          {isBusy ? (
-            <button
-              type="button"
-              onClick={handleStop}
-              disabled={isStopping}
-              className="w-9 h-9 rounded-full bg-spatial-red-fill text-white hover:opacity-90 flex items-center justify-center shrink-0 transition-opacity"
-              title="Stop generation"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleSend()}
-              disabled={!input.trim()}
-              className="w-9 h-9 rounded-full bg-white text-[#1D1D1F] hover:opacity-90 disabled:opacity-25 flex items-center justify-center shrink-0 transition-opacity"
-              title="Send"
-            >
-              <ArrowUp className="w-4 h-4 stroke-[2.4]" />
-            </button>
-          )}
+              {(attachedImage || attachedScreenContext) && (
+                <span className="text-[10px] font-mono text-code-muted/80 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10">
+                  Vision · untrusted · not saved
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPromptMakerOn((prev) => !prev);
+                  setPromptMakerNote(null);
+                }}
+                disabled={isBusy || enhancingPrompt}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                  promptMakerOn
+                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                    : 'bg-white/[0.06] border-white/10 text-code-muted hover:text-code-ink hover:bg-white/10'
+                } disabled:opacity-40`}
+                title="Prompt Maker (advisory-only): refines your draft in place using the Normal slot before sending"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>{enhancingPrompt ? 'Enhancing...' : 'Prompt Maker'}</span>
+              </button>
+
+              {promptMakerNote && (
+                <span className="inline-flex items-center gap-1.5 text-[10px] text-emerald-200/90 max-w-[260px] truncate">
+                  <span className="truncate">{promptMakerNote}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(input);
+                      setPromptMakerNote('Copied.');
+                    }}
+                    className="underline hover:text-white shrink-0"
+                  >
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPromptMakerNote(null)}
+                    className="text-code-muted hover:text-white shrink-0"
+                    aria-label="Dismiss Prompt Maker note"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              )}
+
+              {helperMenuOpen && (
+                <div className="absolute left-0 bottom-11 w-56 rounded-2xl vision-pill p-1.5 z-40 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleExplainSelectedFile()}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-spatial-teal" />
+                    <span>Explain Selected File</span>
+                  </button>
+                  {window.nexusAPI?.companion?.captureScreen && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAttachScreenFromChat()}
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-spatial-teal" />
+                      <span>Capture Screen Context</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleExplainClipboard()}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
+                  >
+                    <Clipboard className="w-3.5 h-3.5 text-spatial-teal" />
+                    <span>Explain Clipboard</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHelperMenuOpen(false);
+                      onStartDiscovery();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-spatial-green" />
+                    <span>Start Project Discovery</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={ptt.toggleRecording}
+                disabled={isBusy || ptt.isTranscribing}
+                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  ptt.isRecording
+                    ? 'bg-spatial-red-fill text-white animate-pulse'
+                    : ptt.isTranscribing
+                    ? 'bg-amber-500/25 text-amber-300'
+                    : 'bg-white/10 text-code-accent hover:bg-white/20'
+                } disabled:opacity-30`}
+                title={
+                  ptt.isRecording
+                    ? 'Stop recording & transcribe (Alt+V)'
+                    : ptt.isTranscribing
+                    ? 'Transcribing offline...'
+                    : 'Push-to-Talk voice input (Alt+V)'
+                }
+              >
+                {ptt.isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+
+              {isBusy ? (
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  disabled={isStopping}
+                  className="w-9 h-9 rounded-full bg-spatial-red-fill text-white hover:opacity-90 flex items-center justify-center shrink-0 transition-opacity"
+                  title="Stop generation"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  disabled={!input.trim()}
+                  className="w-9 h-9 rounded-full bg-white text-[#1D1D1F] hover:opacity-90 disabled:opacity-25 flex items-center justify-center shrink-0 transition-opacity"
+                  title="Send"
+                >
+                  <ArrowUp className="w-4 h-4 stroke-[2.4]" />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>

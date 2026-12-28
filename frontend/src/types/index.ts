@@ -720,6 +720,7 @@ export interface ScreenContextHandoff {
   expiresAt?: number | null;
   stale?: boolean;
   warningText?: string | null;
+  previewDataUrl?: string | null;
   promptSummary?: string | null;
   answerSummary?: string | null;
 }

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { readVoiceSilenceSec, usePushToTalk } from '../../hooks/usePushToTalk';
-import { getModelForRole, getSlotConfig } from '../../utils/modelRoles';
+import { getSlotConfig } from '../../utils/modelRoles';
 import { VoiceStatus } from '../../types';
 import { LiquidAcousticRibbon } from './LiquidAcousticRibbon';
 import {
@@ -235,7 +235,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       }
 
       const nextHistory = [...voiceTurns.slice(-8), { role: 'user' as const, content: question }];
-      const voiceModel = getModelForRole('voice');
+      const voiceModel = getSlotConfig('miniblob').model;
       const res = await api.ai.chat(nextHistory, voiceModel);
       const replyText = String(res?.reply || res?.message || res?.content || '').trim();
       if (!replyText) {

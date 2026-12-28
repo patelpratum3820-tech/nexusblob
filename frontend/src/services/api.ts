@@ -526,6 +526,32 @@ export const api = {
       }
       return data;
     },
+    askVisionImage: async (payload: {
+      dataUrl: string;
+      prompt: string;
+      modelName: string;
+      requestId: string;
+    }): Promise<any> => {
+      const blob = await fetch(payload.dataUrl).then((r) => r.blob());
+      const form = new FormData();
+      form.append('image', blob, 'attachment.png');
+      form.append('prompt', payload.prompt);
+      form.append('model_name', payload.modelName);
+      form.append('request_id', payload.requestId);
+      form.append('capture_mode', 'attachment');
+      form.append('is_explicit_confirmation', 'true');
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/ai/vision/ask`, {
+        method: 'POST',
+        headers,
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail || data?.error || `HTTP ${res.status}: Vision request failed`);
+      }
+      return data;
+    },
     unloadModel: async (modelName: string, confirmExternalUnload: boolean = false) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/ai/unload`, {

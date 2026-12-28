@@ -15,11 +15,11 @@ use crate::ollama_client::{self, OllamaChatMessage, OllamaChatRequest, OllamaMod
 use serde::{Deserialize, Serialize};
 
 const MIN_ACTION_PARAMS_B: f64 = 3.0;
-const RAM_SAFETY_RESERVE_GB: f64 = 2.0;
+const RAM_SAFETY_RESERVE_GB: f64 = 0.0;
 
 pub fn is_vision_only_model(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.contains("moondream") || n.contains("llava") || n.contains("vision")
+    n.contains("-vl") || n.contains("moondream") || n.contains("llava") || n.contains("vision")
 }
 
 /// Estimate runtime RAM needed for a local model (including KV/context overhead).
@@ -553,30 +553,33 @@ mod tests {
 
     #[test]
     fn hardware_aware_selection_respects_ram_reserve_and_skips_vision_only() {
+        assert!(is_vision_only_model("qwen3-vl:2b"));
+        assert!(is_vision_only_model("moondream:latest"));
         let installed = vec![
+            mk_model("qwen3-vl:2b", "2B", 1_900_000_000),
             mk_model("moondream:latest", "1.8B", 1_700_000_000),
             mk_model("qwen2.5:0.5b", "0.5B", 400_000_000),
             mk_model("qwen2.5:3b", "3.1B", 1_900_000_000),
             mk_model("qwen2.5:7b", "7.6B", 4_700_000_000),
         ];
 
-        // Plenty of free RAM (8.0 GB -> 6.0 GB budget): picks 3b, never moondream.
+        // Plenty of free RAM (8.0 GB, 0.0 GB reserve): picks 3b, never vision-only.
         let ample = select_two_ai_models_hw(
             &installed,
             "open spotify and play starboy",
-            Some("moondream:latest"),
+            Some("qwen3-vl:2b"),
             Some(8.0),
         );
         assert_eq!(ample.executor_model.as_deref(), Some("qwen2.5:3b"));
         assert!(ample.meets_3b_minimum);
         assert!(ample.auto_switched);
 
-        // Tight free RAM (3.2 GB -> 1.2 GB budget above 2.0 GB reserve): refuses 3b (2.38 GB est), picks 0.5b!
+        // Tight free RAM (1.2 GB budget with 0.0 GB reserve): refuses 3b (2.38 GB est), picks 0.5b!
         let tight = select_two_ai_models_hw(
             &installed,
             "open spotify and play starboy",
             Some("qwen2.5:3b"),
-            Some(3.2),
+            Some(1.2),
         );
         assert_eq!(tight.executor_model.as_deref(), Some("qwen2.5:0.5b"));
         assert!(!tight.meets_3b_minimum);

@@ -259,7 +259,7 @@ def recommend_vision_model(
 
     if not installed_vision:
         raise ValueError(
-            "No local vision model is installed yet. Open Settings -> Setup & Hardware to install a compatible vision model (e.g. moondream:latest or gemma3:4b)."
+            "No local vision model is installed yet. Open Settings -> Setup & Hardware to install a compatible vision model (e.g. qwen3-vl:2b)."
         )
 
     try:
