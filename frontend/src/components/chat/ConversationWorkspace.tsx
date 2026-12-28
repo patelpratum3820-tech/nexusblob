@@ -253,6 +253,15 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     sizeBytes?: number;
   } | null>(null);
   const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
+  const [attachedDocument, setAttachedDocument] = useState<{
+    name: string;
+    kind: string;
+    text: string;
+    charCount: number;
+    pageCount?: number | null;
+    truncated?: boolean;
+  } | null>(null);
+  const [extractingDoc, setExtractingDoc] = useState(false);
   const [promptMakerOn, setPromptMakerOn] = useState(false);
   const [enhancingPrompt, setEnhancingPrompt] = useState(false);
   const [promptMakerNote, setPromptMakerNote] = useState<string | null>(null);
@@ -1195,10 +1204,19 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     let finalStatus: 'completed' | 'failed' | 'cancelled' = 'completed';
 
     try {
-      const chatHistory = [...priorHistory.filter((m) => !isSyntheticOrInvalidHistory(m)), userMsg].map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
+      const effectiveModelPrompt = attachedDocument?.text
+        ? `[Attached ${attachedDocument.kind.toUpperCase()}: "${attachedDocument.name}"${
+            attachedDocument.pageCount ? `, ${attachedDocument.pageCount}p` : ''
+          }, ${attachedDocument.charCount} chars${
+            attachedDocument.truncated ? ', truncated' : ''
+          }]\n\n${attachedDocument.text.slice(0, 24000)}\n\n[User request]\n${promptText}`
+        : promptText;
+      const chatHistory = [
+        ...priorHistory
+          .filter((m) => !isSyntheticOrInvalidHistory(m))
+          .map((m) => ({ role: m.role, content: m.content })),
+        { role: userMsg.role, content: effectiveModelPrompt },
+      ];
 
       await api.ai.streamChat(
         chatHistory,
@@ -1405,8 +1423,9 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     const priorHistory = messages;
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
     if (!overridePrompt) setInput('');
-    // Clear attached image/screen preview from the composer box immediately so it moves up with the prompt.
+    // Clear attached image/screen/document preview from the composer box immediately so it moves up with the prompt.
     if (attachedImage) setAttachedImage(null);
+    if (attachedDocument) setAttachedDocument(null);
     if (attachedScreenContext) onClearScreenContext?.();
 
     isSendingRef.current = true;
@@ -1658,6 +1677,32 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         });
         return;
       }
+      if (picked.kind === 'document' && picked.dataBase64) {
+        setExtractingDoc(true);
+        try {
+          const extRes = await api.files.extractText({
+            filename: picked.name || 'document',
+            dataBase64: picked.dataBase64,
+          });
+          if (extRes.ok && extRes.text) {
+            setAttachedDocument({
+              name: extRes.filename || picked.name || 'document',
+              kind: extRes.kind || 'document',
+              text: extRes.text,
+              charCount: extRes.char_count ?? extRes.text.length,
+              pageCount: extRes.page_count ?? null,
+              truncated: Boolean(extRes.truncated),
+            });
+          } else {
+            setAttachmentWarning(extRes.error || 'Could not extract text from this document.');
+          }
+        } catch (err: any) {
+          setAttachmentWarning(err?.message || 'Document extraction failed.');
+        } finally {
+          setExtractingDoc(false);
+        }
+        return;
+      }
       if (picked.warning || picked.error) {
         setAttachmentWarning(picked.warning || picked.error || 'Could not read attachment locally.');
         return;
@@ -1703,9 +1748,37 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     }
     const isBinaryDoc = /\.(pdf|docx)$/i.test(lower);
     if (isBinaryDoc) {
-      setAttachmentWarning(
-        `${file.name} routed to Normal slot, but local text extraction is not available yet for this binary format. Export as .txt/.md or paste the text.`,
-      );
+      if (file.size > 12 * 1024 * 1024) {
+        setAttachmentWarning(`Document exceeds the 12 MB safe in-memory limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`);
+        return;
+      }
+      setExtractingDoc(true);
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read document'));
+          reader.readAsDataURL(file);
+        });
+        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+        const extRes = await api.files.extractText({ filename: file.name, dataBase64: b64 });
+        if (extRes.ok && extRes.text) {
+          setAttachedDocument({
+            name: extRes.filename || file.name,
+            kind: extRes.kind || (lower.endsWith('.pdf') ? 'pdf' : 'docx'),
+            text: extRes.text,
+            charCount: extRes.char_count ?? extRes.text.length,
+            pageCount: extRes.page_count ?? null,
+            truncated: Boolean(extRes.truncated),
+          });
+        } else {
+          setAttachmentWarning(extRes.error || 'This document appears scanned, empty, or corrupted.');
+        }
+      } catch (err: any) {
+        setAttachmentWarning(err?.message || 'Document extraction failed.');
+      } finally {
+        setExtractingDoc(false);
+      }
       return;
     }
     const text = await file.text();
@@ -1966,6 +2039,29 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                               <span>Copy</span>
                             </>
                           )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const defaultName = 'nexusblob-draft.md';
+                            const saver = window.nexusAPI?.system?.saveTextCopy;
+                            if (typeof saver === 'function') {
+                              void saver({ defaultName, content: m.content });
+                              return;
+                            }
+                            const blob = new Blob([m.content], { type: 'text/markdown;charset=utf-8' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = defaultName;
+                            a.click();
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          }}
+                          className="px-2.5 py-1 rounded-full bg-[var(--spatial-soft)] hover:bg-[var(--spatial-soft-hover)] text-spatial-ink font-medium inline-flex items-center gap-1 transition-colors"
+                          title="Save a new copy (.md / .txt) — never overwrites the original file"
+                        >
+                          <FileText className="w-3 h-3" />
+                          <span>Save copy</span>
                         </button>
                         {(() => {
                           const extMatch = m.content.match(
@@ -2377,8 +2473,43 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
           />
 
           {/* Top row: compact attachment previews inside the dark composer card */}
-          {(attachedImage || attachedScreenContext || attachmentWarning) && (
+          {(attachedImage || attachedScreenContext || attachedDocument || extractingDoc || attachmentWarning) && (
             <div className="flex items-center flex-wrap gap-2 pb-1 border-b border-white/10">
+              {extractingDoc && (
+                <div className="flex items-center gap-2 rounded-2xl bg-white/[0.08] border border-white/12 px-3 py-1.5 text-xs text-code-ink">
+                  <FileText className="w-3.5 h-3.5 text-spatial-teal animate-pulse shrink-0" />
+                  <span>Extracting document text locally...</span>
+                </div>
+              )}
+
+              {attachedDocument && (
+                <div
+                  className="flex items-center gap-2 rounded-2xl bg-white/[0.08] border border-white/12 pl-2.5 pr-2 py-1.5 text-xs text-code-ink max-w-full"
+                  title={`${attachedDocument.name} · Normal slot · read in memory only`}
+                >
+                  <FileText className="w-4 h-4 text-spatial-teal shrink-0" />
+                  <div className="min-w-0 max-w-[260px]">
+                    <div className="font-medium text-xs text-code-ink truncate">
+                      {attachedDocument.name}
+                    </div>
+                    <div className="text-[10px] text-code-muted truncate">
+                      {attachedDocument.pageCount ? `${attachedDocument.pageCount}p · ` : ''}
+                      {attachedDocument.charCount.toLocaleString()} chars
+                      {attachedDocument.truncated ? ' (capped)' : ''} · Normal slot
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setAttachedDocument(null)}
+                    className="w-5 h-5 rounded-full bg-black/50 hover:bg-red-600/80 text-white/90 flex items-center justify-center disabled:opacity-40 shrink-0"
+                    aria-label="Remove attached document"
+                    title="Remove document"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
               {attachedImage && (
                 <div
                   className="relative group shrink-0"

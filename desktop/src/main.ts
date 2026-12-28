@@ -1208,33 +1208,77 @@ ipcMain.handle('dialog:pick-file', async (event) => {
     };
   }
 
-  const maxBytes = 65536;
-  const slice = raw.subarray(0, maxBytes);
   const isDocExt = ext === '.pdf' || ext === '.docx';
-  if (slice.includes(0)) {
-    if (isDocExt) {
+  if (isDocExt) {
+    const maxDocBytes = 12 * 1024 * 1024;
+    if (raw.length > maxDocBytes) {
       return {
         name: baseName,
-        path: chosen,
         kind: 'document',
-        sizeBytes: raw.length,
-        warning: `${ext.toUpperCase()} binary attached for Normal slot, but local text extraction is not available yet for this file. Paste text or export as .txt/.md for full summary.`,
+        warning: `Document exceeds the 12 MB safe in-memory limit (${(raw.length / (1024 * 1024)).toFixed(1)} MB).`,
       };
     }
     return {
       name: baseName,
       path: chosen,
-      warning: `Could not read "${baseName}" as text locally. Choose an image (.png/.jpg/.webp), .txt, .md, or code file.`,
+      kind: 'document',
+      sizeBytes: raw.length,
+      dataBase64: raw.toString('base64'),
+    };
+  }
+
+  const maxBytes = 65536;
+  const slice = raw.subarray(0, maxBytes);
+  if (slice.includes(0)) {
+    return {
+      name: baseName,
+      path: chosen,
+      warning: `Could not read "${baseName}" as text locally. Choose an image (.png/.jpg/.webp), .pdf, .docx, .txt, .md, or code file.`,
     };
   }
   return {
     name: baseName,
     path: chosen,
-    kind: isDocExt ? 'document' : 'text',
+    kind: 'text',
     sizeBytes: raw.length,
     content: slice.toString('utf8'),
     truncated: raw.length > maxBytes,
   };
+});
+
+ipcMain.handle('dialog:save-text-copy', async (event, payload: { defaultName?: string; content?: string }) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC save request');
+  }
+  const content = typeof payload?.content === 'string' ? payload.content : '';
+  if (!content.trim()) {
+    return { ok: false, error: 'Nothing to save.' };
+  }
+  const rawName = typeof payload?.defaultName === 'string' ? path.basename(payload.defaultName) : 'nexusblob-draft.md';
+  const safeName = rawName.replace(/[<>:"/\\|?*]/g, '_') || 'nexusblob-draft.md';
+  const owner = BrowserWindow.fromWebContents(event.sender) || mainWindow || undefined;
+  const res = owner
+    ? await dialog.showSaveDialog(owner, {
+        title: 'Save Copy (Never overwrites original)',
+        defaultPath: safeName,
+        filters: [
+          { name: 'Markdown', extensions: ['md'] },
+          { name: 'Plain Text', extensions: ['txt'] },
+        ],
+      })
+    : await dialog.showSaveDialog({
+        title: 'Save Copy (Never overwrites original)',
+        defaultPath: safeName,
+        filters: [
+          { name: 'Markdown', extensions: ['md'] },
+          { name: 'Plain Text', extensions: ['txt'] },
+        ],
+      });
+  if (res.canceled || !res.filePath) {
+    return { ok: false, canceled: true };
+  }
+  fs.writeFileSync(res.filePath, content, 'utf8');
+  return { ok: true, filePath: res.filePath };
 });
 
 ipcMain.handle('dialog:pick-folder', async (event) => {

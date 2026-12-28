@@ -1341,6 +1341,38 @@ export const api = {
   },
 
   files: {
+    extractText: async (payload: {
+      filename: string;
+      dataBase64: string;
+      maxChars?: number;
+    }): Promise<{
+      ok: boolean;
+      filename?: string;
+      kind?: string;
+      text?: string;
+      char_count?: number;
+      returned_chars?: number;
+      page_count?: number | null;
+      truncated?: boolean;
+      scanned_or_empty?: boolean;
+      error?: string;
+    }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/files/extract-text`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          filename: payload.filename,
+          data_base64: payload.dataBase64,
+          max_chars: payload.maxChars ?? 40000,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: data?.detail || data?.error || `HTTP ${res.status}` };
+      }
+      return data;
+    },
     listFolders: async (): Promise<EnabledFolderItem[]> => {
       const headers = await buildAuthHeaders();
       const res = await nexusFetch(`${API_BASE}/files/folders`, { headers });

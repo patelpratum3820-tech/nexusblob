@@ -14,6 +14,7 @@ export interface PickedFileResult {
   kind?: 'image' | 'document' | 'text';
   mimeType?: string;
   dataUrl?: string;
+  dataBase64?: string;
   sizeBytes?: number;
   content?: string;
   truncated?: boolean;
@@ -38,6 +39,7 @@ export interface NexusIPCBridge {
     getProcessMemory: () => Promise<{ total_working_set_mb: number; renderer_mb: number; total_private_mb: number; process_count: number }>;
     readClipboardText: () => Promise<string>;
     pickFileAndRead: () => Promise<PickedFileResult | null>;
+    saveTextCopy: (payload: { defaultName?: string; content: string }) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
     pickFolder: () => Promise<string | null>;
     pickExecutable: () => Promise<{ displayName?: string; executablePath?: string; error?: string } | null>;
     openModelsFolder: () => Promise<string>;
@@ -141,6 +143,8 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     getProcessMemory: () => ipcRenderer.invoke('system:process-memory'),
     readClipboardText: () => ipcRenderer.invoke('system:read-clipboard'),
     pickFileAndRead: () => ipcRenderer.invoke('dialog:pick-file'),
+    saveTextCopy: (payload: { defaultName?: string; content: string }) =>
+      ipcRenderer.invoke('dialog:save-text-copy', payload),
     pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
     pickExecutable: () => ipcRenderer.invoke('dialog:pick-executable'),
     openModelsFolder: () => ipcRenderer.invoke('system:open-models-folder'),
