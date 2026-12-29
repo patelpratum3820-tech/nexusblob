@@ -66,6 +66,10 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   };
   const [aiReply, setAiReply] = useState<{ text: string; model?: string } | null>(null);
   const [voiceTurns, setVoiceTurns] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const [appendDictation, setAppendDictation] = useState(false);
+  const [ttsEngine, setTtsEngine] = useState<string>('auto');
+  const [voiceProfile, setVoiceProfile] = useState<string>('aria_natural');
+  const [voiceProfiles, setVoiceProfiles] = useState<Array<{ id: string; label: string }>>([]);
   const [learned, setLearned] = useState<
     Array<{ id: number; kind: string; wrong_text: string; right_text: string; service: string; use_count: number }>
   >([]);
@@ -83,7 +87,68 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
 
   useEffect(() => {
     refreshLearned();
+    api.voice
+      .getProfiles()
+      .then((res: any) => {
+        if (Array.isArray(res?.profiles)) {
+          setVoiceProfiles(
+            res.profiles
+              .filter((p: any) => p?.id && p?.label)
+              .map((p: any) => ({ id: String(p.id), label: String(p.label) }))
+          );
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (voiceStatus?.settings?.preferred_tts) {
+      setTtsEngine(String(voiceStatus.settings.preferred_tts));
+    }
+    if (voiceStatus?.settings?.voice_profile) {
+      setVoiceProfile(String(voiceStatus.settings.voice_profile));
+    }
+  }, [voiceStatus?.settings?.preferred_tts, voiceStatus?.settings?.voice_profile]);
+
+  // Global ESC immediately cancels active TTS playback (no orphan audio).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && speaking) {
+        void api.voice.stop().catch(() => {});
+        setSpeaking(false);
+        setStatusNote('Playback stopped.');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [speaking]);
+
+  const handleNewVoiceChat = () => {
+    void api.voice.stop().catch(() => {});
+    setSpeaking(false);
+    setVoiceTurns([]);
+    setAiReply(null);
+    setTranscript('');
+    setChainRes(null);
+    setChainExec(null);
+    setStatusError(null);
+    setStatusNote('Started a new voice chat session.');
+    voiceConvIdRef.current = null;
+  };
+
+  const handleVoiceSettingChange = async (patch: { preferred_tts?: string; voice_profile?: string }) => {
+    try {
+      if (patch.preferred_tts) setTtsEngine(patch.preferred_tts);
+      if (patch.voice_profile) setVoiceProfile(patch.voice_profile);
+      await api.voice.updateSettings({
+        ...(patch.preferred_tts ? { preferred_tts: patch.preferred_tts as 'auto' | 'piper' | 'edge_tts' | 'kokoro' | 'sapi5' } : {}),
+        ...(patch.voice_profile ? { voice_profile: patch.voice_profile } : {}),
+      });
+      setStatusNote('Voice settings saved.');
+    } catch (err: any) {
+      setStatusError(err?.message || 'Could not update voice settings.');
+    }
+  };
 
   const persistVoiceTurn = async (userText: string, assistantText: string, modelName: string, provider: string) => {
     try {
@@ -262,8 +327,14 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     silenceTimeoutMs: silenceSec * 1000,
     onTranscript: (text) => {
       setStatusError(null);
-      // Replace the previous transcript automatically so the user never has to click Clear.
       const clean = text.trim();
+      if (!clean) return;
+      if (appendDictation) {
+        setTranscript((prev) => (prev.trim() ? `${prev.trim()} ${clean}` : clean));
+        setStatusNote('Appended dictation to transcript.');
+        setTimeout(() => transcriptRef.current?.focus(), 30);
+        return;
+      }
       setTranscript(clean);
       setStatusNote('Transcribed audio to text.');
       setTimeout(() => transcriptRef.current?.focus(), 30);
@@ -452,20 +523,88 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setAutoSpeakAfterTalk((v) => !v)}
-              aria-pressed={autoSpeakAfterTalk}
-              className={`px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
-                autoSpeakAfterTalk
-                  ? 'bg-spatial-blue/15 border-spatial-blue/40 text-spatial-blue'
-                  : 'vision-pill text-spatial-muted hover:text-spatial-ink'
-              }`}
-            >
-              {autoSpeakAfterTalk
-                ? `Auto Ask AI & Speak: ON (auto-stops after ${silenceSec}s silence)`
-                : `Auto Ask AI & Speak: OFF (auto-stops after ${silenceSec}s silence)`}
-            </button>
+            <div className="flex items-center flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAutoSpeakAfterTalk((v) => !v)}
+                aria-pressed={autoSpeakAfterTalk}
+                className={`px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                  autoSpeakAfterTalk
+                    ? 'bg-spatial-blue/15 border-spatial-blue/40 text-spatial-blue'
+                    : 'vision-pill text-spatial-muted hover:text-spatial-ink'
+                }`}
+              >
+                {autoSpeakAfterTalk
+                  ? `Auto Ask AI & Speak: ON (${silenceSec}s silence)`
+                  : `Auto Ask AI & Speak: OFF (${silenceSec}s silence)`}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAppendDictation((v) => !v)}
+                aria-pressed={appendDictation}
+                className={`px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                  appendDictation
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-spatial-green'
+                    : 'vision-pill text-spatial-muted hover:text-spatial-ink'
+                }`}
+                title="When ON, new dictation appends onto your transcript so you can pause, edit, and continue before sending"
+              >
+                {appendDictation ? 'Append Dictation: ON' : 'Append Dictation: OFF'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleNewVoiceChat}
+                className="px-3 py-1 rounded-full vision-pill text-[11px] font-medium text-spatial-ink hover:opacity-85"
+                title="Clear in-memory voice conversation history and start fresh"
+              >
+                New Voice Chat
+              </button>
+            </div>
+
+            <div className="flex items-center flex-wrap justify-center gap-2 text-[11px]">
+              <label className="inline-flex items-center gap-1.5 vision-pill rounded-full px-3 py-1">
+                <span className="text-spatial-muted">Engine</span>
+                <select
+                  value={ttsEngine}
+                  onChange={(e) => void handleVoiceSettingChange({ preferred_tts: e.target.value })}
+                  className="bg-transparent text-spatial-ink font-mono focus:outline-none"
+                  aria-label="TTS Engine"
+                >
+                  <option value="auto" className="bg-slate-900 text-white">auto (offline first)</option>
+                  <option value="edge_tts" className="bg-slate-900 text-white">edge-tts (natural neural)</option>
+                  <option value="piper" className="bg-slate-900 text-white">piper (offline neural)</option>
+                  <option value="sapi5" className="bg-slate-900 text-white">sapi5 (Windows offline)</option>
+                </select>
+              </label>
+
+              {voiceProfiles.length > 0 && (
+                <label className="inline-flex items-center gap-1.5 vision-pill rounded-full px-3 py-1">
+                  <span className="text-spatial-muted">Voice</span>
+                  <select
+                    value={voiceProfile}
+                    onChange={(e) => void handleVoiceSettingChange({ voice_profile: e.target.value })}
+                    className="bg-transparent text-spatial-ink font-mono focus:outline-none"
+                    aria-label="Voice Profile"
+                  >
+                    {voiceProfiles.map((p) => (
+                      <option key={p.id} value={p.id} className="bg-slate-900 text-white">
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void speakText('Hello! NexusBlob voice preview is ready.', true)}
+                className="px-3 py-1 rounded-full vision-pill text-spatial-teal font-medium hover:opacity-85"
+              >
+                Preview Voice
+              </button>
+            </div>
           </div>
 
           {statusError && (
@@ -541,6 +680,34 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                   setChainExec(null);
                 }}
               />
+            </div>
+          )}
+
+          {voiceTurns.length > 0 && (
+            <div className="rounded-2xl vision-field p-3.5 space-y-2 max-h-52 overflow-y-auto">
+              <div className="flex items-center justify-between text-[11px] text-spatial-muted">
+                <span className="font-semibold text-spatial-ink">
+                  Voice Session History ({voiceTurns.length} turn{voiceTurns.length === 1 ? '' : 's'})
+                </span>
+                <span>In-memory · follow-ups remember context</span>
+              </div>
+              <div className="space-y-1.5">
+                {voiceTurns.slice(-6).map((t, i) => (
+                  <div
+                    key={`${t.role}-${i}`}
+                    className={`text-xs rounded-xl px-3 py-1.5 ${
+                      t.role === 'user'
+                        ? 'bg-[#1D1D1F]/80 text-white ml-8'
+                        : 'bg-white/[0.06] text-spatial-ink mr-8'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] opacity-60 mr-1.5">
+                      {t.role === 'user' ? 'You' : 'AI'}:
+                    </span>
+                    <span>{t.content}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

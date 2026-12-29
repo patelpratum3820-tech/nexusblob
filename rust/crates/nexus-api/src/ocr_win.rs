@@ -124,16 +124,22 @@ pub fn observe_image_file(image_path: &Path) -> OcrObserveResponse {
         };
     }
 
-    let output = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &script_path.to_string_lossy(),
-            "-ImagePath",
-            &image_path.to_string_lossy(),
-        ])
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &script_path.to_string_lossy(),
+        "-ImagePath",
+        &image_path.to_string_lossy(),
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd
         .output();
     let _ = std::fs::remove_file(&script_path);
 
@@ -234,15 +240,20 @@ pub fn observe_primary_screen() -> OcrObserveResponse {
             error: Some(format!("Failed to write capture script: {e}")),
         };
     }
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &cap_script.to_string_lossy(),
-        ])
-        .output();
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &cap_script.to_string_lossy(),
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output();
     let _ = std::fs::remove_file(&cap_script);
 
     let img_path = match out {

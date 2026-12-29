@@ -69,6 +69,13 @@ interface Message {
   /** In-memory preview thumbnail for the current session only (never persisted to SQLite/localStorage). */
   localPreviewUrl?: string | null;
   localPreviewLabel?: string | null;
+  /** Lightweight document metadata (never raw text or bytes). */
+  localDocMeta?: {
+    name: string;
+    kind: string;
+    pageCount?: number | null;
+    charCount?: number;
+  } | null;
   planCard?: {
     planId: string;
     steps: Level2PlanStep[];
@@ -144,6 +151,95 @@ function splitMarkdownSegments(raw: string): ContentSegment[] {
   }
   return segments;
 }
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRe = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let k = 0;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > last) {
+      nodes.push(text.slice(last, match.index));
+    }
+    const tok = match[0];
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      nodes.push(
+        <strong key={`b-${k++}`} className="font-semibold text-spatial-ink">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      nodes.push(
+        <code
+          key={`c-${k++}`}
+          className="px-1.5 py-0.5 rounded-md bg-black/[0.06] dark:bg-white/[0.1] font-mono text-[12px]"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    last = tokenRe.lastIndex;
+  }
+  if (last < text.length) {
+    nodes.push(text.slice(last));
+  }
+  return nodes;
+}
+
+const FormattedMarkdownSegment: React.FC<{ body: string }> = ({ body }) => {
+  // Normalize redundant bold inside headings (e.g. "### **Title**" -> "### Title").
+  const lines = body.replace(/^(#{1,6})\s+\*\*(.+?)\*\*\s*$/gm, '$1 $2').split('\n');
+  return (
+    <div className="space-y-1.5">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return <div key={i} className="h-1" />;
+        }
+        const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+        if (headingMatch) {
+          const level = headingMatch[1].length;
+          const cleanTitle = headingMatch[2].replace(/\*\*/g, '').trim();
+          const cls =
+            level <= 2
+              ? 'text-sm font-semibold text-spatial-ink pt-1'
+              : 'text-[13px] font-semibold text-spatial-ink pt-0.5';
+          return (
+            <div key={i} className={cls}>
+              {cleanTitle}
+            </div>
+          );
+        }
+        const bulletMatch = line.match(/^(\s*)[-*•]\s+(.+)$/);
+        if (bulletMatch) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-2">
+              <span className="text-spatial-muted select-none">•</span>
+              <span className="flex-1 min-w-0">{renderInlineMarkdown(bulletMatch[2])}</span>
+            </div>
+          );
+        }
+        const numMatch = line.match(/^(\s*)(\d+)\.\s+(.+)$/);
+        if (numMatch) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-2">
+              <span className="text-spatial-muted font-mono text-[12px] shrink-0 select-none">
+                {numMatch[2]}.
+              </span>
+              <span className="flex-1 min-w-0">{renderInlineMarkdown(numMatch[3])}</span>
+            </div>
+          );
+        }
+        return (
+          <div key={i} className="whitespace-pre-wrap">
+            {renderInlineMarkdown(line)}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
 
 const CodeCard: React.FC<{ lang: string; body: string }> = ({ lang, body }) => {
   const [copied, setCopied] = useState(false);
@@ -265,6 +361,12 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   const [promptMakerOn, setPromptMakerOn] = useState(false);
   const [enhancingPrompt, setEnhancingPrompt] = useState(false);
   const [promptMakerNote, setPromptMakerNote] = useState<string | null>(null);
+  const [screenPickerOpen, setScreenPickerOpen] = useState(false);
+  const [screenPickerLoading, setScreenPickerLoading] = useState(false);
+  const [screenPickerSources, setScreenPickerSources] = useState<{
+    displays: Array<{ id: string; sourceId: string; label: string; thumbnailDataUrl?: string }>;
+    windows: Array<{ id: string; name: string; thumbnailDataUrl?: string }>;
+  }>({ displays: [], windows: [] });
 
   const handleApproveChatChain = async () => {
     const steps = chainRes?.chain?.steps;
@@ -692,17 +794,8 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                 onConversationUpdated();
               } catch (_) {}
             }
-            if (!vRes.captureRetained) {
-              onClearScreenContext?.();
-            } else if (vRes.captureMeta && onAttachScreenContext) {
-              onAttachScreenContext({
-                ...attachedScreenContext,
-                retentionMode: vRes.retentionMode || attachedScreenContext.retentionMode,
-                expiresAt: vRes.captureMeta.expiresAt ?? attachedScreenContext.expiresAt,
-                stale: Boolean(vRes.captureMeta.stale),
-                warningText: vRes.captureMeta.warningText ?? null,
-              });
-            }
+            // Always keep the composer cleared after Send (preview already moved onto the sent user bubble).
+            onClearScreenContext?.();
             return;
           }
 
@@ -1389,6 +1482,36 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
     const sendPreviewUrl = attachedImage?.dataUrl || attachedScreenContext?.previewDataUrl || null;
     const sendPreviewLabel = attachedImage?.name || attachedScreenContext?.sourceLabel || null;
+    const sendDocMeta = attachedDocument
+      ? {
+          name: attachedDocument.name,
+          kind: attachedDocument.kind,
+          pageCount: attachedDocument.pageCount ?? null,
+          charCount: attachedDocument.charCount,
+        }
+      : null;
+    const mergedContextMeta: ScreenContextMetadata | undefined =
+      attachedScreenContext?.captureId || sendDocMeta
+        ? {
+            ...(attachedScreenContext?.captureId
+              ? {
+                  capture_id: attachedScreenContext.captureId,
+                  generation_seq: attachedScreenContext.generationSeq ?? undefined,
+                  capture_mode: attachedScreenContext.mode ?? undefined,
+                  source_label: attachedScreenContext.sourceLabel,
+                  captured_at: attachedScreenContext.capturedAt,
+                }
+              : {}),
+            ...(sendDocMeta
+              ? {
+                  attachment_name: sendDocMeta.name,
+                  attachment_kind: sendDocMeta.kind,
+                  page_count: sendDocMeta.pageCount,
+                  char_count: sendDocMeta.charCount,
+                }
+              : {}),
+          }
+        : undefined;
     const userMsg: Message = {
       id: `msg-${Date.now()}`,
       role: 'user',
@@ -1396,15 +1519,8 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       localPreviewUrl: sendPreviewUrl,
       localPreviewLabel: sendPreviewLabel,
-      contextMeta: attachedScreenContext?.captureId
-        ? {
-            capture_id: attachedScreenContext.captureId,
-            generation_seq: attachedScreenContext.generationSeq ?? undefined,
-            capture_mode: attachedScreenContext.mode ?? undefined,
-            source_label: attachedScreenContext.sourceLabel,
-            captured_at: attachedScreenContext.capturedAt,
-          }
-        : undefined,
+      localDocMeta: sendDocMeta,
+      contextMeta: mergedContextMeta,
     };
 
     const assistantMsgId = `ai-${Date.now()}`;
@@ -1591,23 +1707,14 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     } catch (_) {}
   };
 
-  const handleAttachScreenFromChat = async () => {
-    setHelperMenuOpen(false);
-    if (!window.nexusAPI?.companion?.captureStartRegion && !window.nexusAPI?.companion?.captureListSources) return;
+  const handleCaptureSelectedSource = async (mode: 'display' | 'window', sourceId: string) => {
+    setScreenPickerOpen(false);
     setScreenContextNotice(null);
+    if (!window.nexusAPI?.companion?.captureScreen) return;
     try {
-      const sources = await window.nexusAPI.companion.captureListSources?.();
-      const firstDisplay = sources?.displays?.[0];
-      if (!firstDisplay?.sourceId || !window.nexusAPI.companion.captureScreen) {
-        setScreenContextNotice('No display available for capture.');
-        return;
-      }
-      const res = await window.nexusAPI.companion.captureScreen({
-        mode: 'display',
-        sourceId: firstDisplay.sourceId,
-      });
+      const res = await window.nexusAPI.companion.captureScreen({ mode, sourceId });
       if (!res?.ok || !res.capture) {
-        setScreenContextNotice(res?.error || 'Could not capture display.');
+        setScreenContextNotice(res?.error || 'Could not capture selected screen/window.');
         return;
       }
       const conf = await window.nexusAPI.companion.captureConfirm?.(res.capture.captureId, 'ttl_5m');
@@ -1636,6 +1743,26 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     }
   };
 
+  const handleAttachScreenFromChat = async () => {
+    setHelperMenuOpen(false);
+    if (!window.nexusAPI?.companion?.captureListSources) return;
+    setScreenContextNotice(null);
+    setScreenPickerOpen(true);
+    setScreenPickerLoading(true);
+    try {
+      const sources = await window.nexusAPI.companion.captureListSources();
+      setScreenPickerSources({
+        displays: Array.isArray(sources?.displays) ? sources.displays : [],
+        windows: Array.isArray(sources?.windows) ? sources.windows : [],
+      });
+    } catch (err: any) {
+      setScreenContextNotice(err?.message || 'Could not list screens and windows.');
+      setScreenPickerOpen(false);
+    } finally {
+      setScreenPickerLoading(false);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -1645,6 +1772,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
   const handleExplainClipboard = async () => {
     setHelperMenuOpen(false);
+    setAttachmentWarning(null);
     let text = '';
     try {
       if (window.nexusAPI?.system?.readClipboardText) {
@@ -1654,12 +1782,20 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       }
     } catch (_) {}
 
-    if (!text.trim()) {
-      setInput('Clipboard is empty.');
+    const trimmed = text.trim();
+    if (!trimmed) {
+      setAttachmentWarning('Clipboard is empty.');
       return;
     }
-    nonActionDraftRef.current = true;
-    setInput(`Please summarize and explain this copied text:\n\n${text.trim().slice(0, 6000)}`);
+    const capped = trimmed.slice(0, 24000);
+    setAttachedDocument({
+      name: 'Clipboard text',
+      kind: 'clipboard',
+      text: capped,
+      charCount: trimmed.length,
+      pageCount: null,
+      truncated: trimmed.length > 24000,
+    });
   };
 
   const handleExplainSelectedFile = async () => {
@@ -1708,10 +1844,16 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         return;
       }
       if (picked.content !== undefined) {
-        nonActionDraftRef.current = true;
-        setInput(
-          `Please summarize and explain the file "${picked.name}":\n\n\`\`\`\n${picked.content.slice(0, 12000)}\n\`\`\``
-        );
+        const rawText = picked.content;
+        const capped = rawText.slice(0, 24000);
+        setAttachedDocument({
+          name: picked.name || 'file.txt',
+          kind: 'text',
+          text: capped,
+          charCount: rawText.length,
+          pageCount: null,
+          truncated: rawText.length > 24000 || Boolean(picked.truncated),
+        });
       }
       return;
     }
@@ -1782,8 +1924,15 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       return;
     }
     const text = await file.text();
-    nonActionDraftRef.current = true;
-    setInput(`Please summarize and explain the file "${file.name}":\n\n\`\`\`\n${text.slice(0, 12000)}\n\`\`\``);
+    const capped = text.slice(0, 24000);
+    setAttachedDocument({
+      name: file.name,
+      kind: 'text',
+      text: capped,
+      charCount: text.length,
+      pageCount: null,
+      truncated: text.length > 24000,
+    });
   };
 
   const promptPills = [
@@ -1925,6 +2074,24 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                           title={`${m.localPreviewLabel || 'Image'} · Vision · untrusted · not saved`}
                         />
                       )}
+                      {(m.localDocMeta || m.contextMeta?.attachment_name) && (() => {
+                        const docName = m.localDocMeta?.name || m.contextMeta?.attachment_name || 'Document';
+                        const pages = m.localDocMeta?.pageCount ?? m.contextMeta?.page_count;
+                        const chars = m.localDocMeta?.charCount ?? m.contextMeta?.char_count;
+                        return (
+                          <div className="inline-flex items-center gap-2 max-w-xl px-3 py-1.5 rounded-2xl bg-[#1D1D1F]/90 dark:bg-white/10 text-white text-xs border border-white/10 shadow-sm">
+                            <FileText className="w-3.5 h-3.5 text-spatial-teal shrink-0" />
+                            <span className="truncate font-medium">{docName}</span>
+                            {(pages || chars) && (
+                              <span className="text-[10px] text-white/65 shrink-0 font-mono">
+                                {pages ? `${pages}p` : ''}
+                                {pages && chars ? ' · ' : ''}
+                                {chars ? `${chars.toLocaleString()} chars` : ''}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="max-w-xl px-5 py-3.5 rounded-2xl bg-[#1D1D1F] dark:bg-spatial-blue text-white text-sm leading-relaxed shadow-md whitespace-pre-wrap">
                         {m.content}
                       </div>
@@ -2063,6 +2230,35 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                           <FileText className="w-3 h-3" />
                           <span>Save copy</span>
                         </button>
+                        {m.content.includes('Screen vision requires Ollama') && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              try {
+                                await api.ai.setProviderMode('ollama');
+                                onRefreshMetadata?.();
+                              } catch (_) {}
+                              if (activeConversationId && !String(m.id).startsWith('ai-')) {
+                                void handleRegenerateMessage(m.id);
+                                return;
+                              }
+                              const idx = messages.findIndex((item) => item.id === m.id);
+                              const prevUser =
+                                idx > 0
+                                  ? [...messages.slice(0, idx)].reverse().find((item) => item.role === 'user')
+                                  : undefined;
+                              if (prevUser?.content) {
+                                void handleSend(prevUser.content);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-full bg-spatial-ink text-spatial-inv font-medium inline-flex items-center gap-1 hover:opacity-90 disabled:opacity-40"
+                            title="Switch active provider to local Ollama and retry your vision question"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Switch to Ollama &amp; Retry</span>
+                          </button>
+                        )}
                         {(() => {
                           const extMatch = m.content.match(
                             /\[Notice:\s*External model '([^']+)' is already resident in Ollama/i
@@ -2170,9 +2366,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                         seg.type === 'code' ? (
                           <CodeCard key={idx} lang={seg.lang || 'CODE'} body={seg.body} />
                         ) : (
-                          <span key={idx} className="whitespace-pre-wrap">
-                            {seg.body}
-                          </span>
+                          <FormattedMarkdownSegment key={idx} body={seg.body} />
                         )
                       )
                     ) : (
@@ -2708,7 +2902,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                     className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
                   >
                     <FileText className="w-3.5 h-3.5 text-spatial-teal" />
-                    <span>Explain Selected File</span>
+                    <span>Attach File</span>
                   </button>
                   {window.nexusAPI?.companion?.captureScreen && (
                     <button
@@ -2717,7 +2911,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                       className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
                     >
                       <Camera className="w-3.5 h-3.5 text-spatial-teal" />
-                      <span>Capture Screen Context</span>
+                      <span>Pick Window or Screen</span>
                     </button>
                   )}
                   <button
@@ -2726,7 +2920,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                     className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
                   >
                     <Clipboard className="w-3.5 h-3.5 text-spatial-teal" />
-                    <span>Explain Clipboard</span>
+                    <span>Attach Clipboard</span>
                   </button>
                   <button
                     type="button"
@@ -2791,6 +2985,100 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Screen / Window Picker Modal (in-memory only, Vision slot) */}
+      {screenPickerOpen && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[80vh] rounded-3xl vision-pill border border-white/15 p-5 flex flex-col gap-4 overflow-hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-spatial-ink">Pick Window or Screen</h3>
+                <p className="text-[11px] text-spatial-muted">
+                  Captured in local RAM only · Vision slot · untrusted · never saved to SQLite
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScreenPickerOpen(false)}
+                className="p-1.5 rounded-full vision-field text-spatial-muted hover:text-spatial-ink"
+                aria-label="Close screen picker"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {screenPickerLoading ? (
+              <div className="py-10 text-center text-xs text-spatial-muted">
+                Loading screens and open windows...
+              </div>
+            ) : (
+              <div className="overflow-y-auto space-y-4 pr-1">
+                {screenPickerSources.displays.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-spatial-muted">
+                      Whole Screen
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {screenPickerSources.displays.map((d) => (
+                        <button
+                          key={d.sourceId}
+                          type="button"
+                          onClick={() => void handleCaptureSelectedSource('display', d.sourceId)}
+                          className="text-left rounded-2xl vision-field p-2 hover:ring-2 hover:ring-spatial-teal transition-all space-y-1.5"
+                        >
+                          {d.thumbnailDataUrl ? (
+                            <img
+                              src={d.thumbnailDataUrl}
+                              alt={d.label}
+                              className="w-full h-28 rounded-xl object-cover bg-black/30"
+                            />
+                          ) : (
+                            <div className="w-full h-28 rounded-xl bg-black/25 flex items-center justify-center">
+                              <Camera className="w-6 h-6 text-spatial-teal" />
+                            </div>
+                          )}
+                          <div className="text-xs font-medium text-spatial-ink truncate px-1">{d.label}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {screenPickerSources.windows.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-spatial-muted">
+                      Open Windows
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {screenPickerSources.windows.map((w) => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() => void handleCaptureSelectedSource('window', w.id)}
+                          className="text-left rounded-2xl vision-field p-2 hover:ring-2 hover:ring-spatial-teal transition-all space-y-1.5"
+                        >
+                          {w.thumbnailDataUrl ? (
+                            <img
+                              src={w.thumbnailDataUrl}
+                              alt={w.name}
+                              className="w-full h-20 rounded-xl object-cover bg-black/30"
+                            />
+                          ) : (
+                            <div className="w-full h-20 rounded-xl bg-black/25 flex items-center justify-center">
+                              <Camera className="w-5 h-5 text-spatial-muted" />
+                            </div>
+                          )}
+                          <div className="text-[11px] font-medium text-spatial-ink truncate px-0.5">{w.name}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

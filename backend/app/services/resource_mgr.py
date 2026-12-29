@@ -158,6 +158,10 @@ class ResourceManager:
             )
 
         if metrics.get("telemetry_available") is False:
+            # When no mandatory RAM reserve is configured (opt-in only), do not block chat
+            # on a transient/cold-start Windows telemetry miss.
+            if self.effective_min_ram <= 0.0:
+                return True, "Inference admitted (telemetry unavailable; no mandatory RAM reserve)."
             return (
                 False,
                 "Resource telemetry unavailable or incomplete. "
@@ -168,6 +172,8 @@ class ResourceManager:
         avail_ram = metrics.get("ram_available_gb")
 
         if not self._is_valid_number(cpu, 0.0, 100.0):
+            if self.effective_min_ram <= 0.0:
+                return True, "Inference admitted (CPU telemetry unavailable; no mandatory RAM reserve)."
             return (
                 False,
                 "CPU utilization telemetry is unavailable or invalid. "
@@ -175,6 +181,8 @@ class ResourceManager:
             )
 
         if not self._is_valid_number(avail_ram, 0.0, None):
+            if self.effective_min_ram <= 0.0:
+                return True, "Inference admitted (RAM telemetry unavailable; no mandatory RAM reserve)."
             return (
                 False,
                 "Available RAM telemetry is unavailable or invalid. "

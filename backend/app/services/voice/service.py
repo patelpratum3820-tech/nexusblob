@@ -32,7 +32,7 @@ from app.services.voice.profiles import (
 VOICE_MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB explicit Push-to-Talk cap
 VOICE_MAX_TEXT_CHARS = 1500
 ALLOWED_STT_MODELS = ("tiny", "base", "base.en", "small")
-ALLOWED_TTS_ENGINES = ("auto", "kokoro", "piper", "sapi5")
+ALLOWED_TTS_ENGINES = ("auto", "piper", "edge_tts", "kokoro", "sapi5")
 ALLOWED_AUDIO_EXTENSIONS = {".wav", ".webm", ".ogg", ".mp3", ".m4a", ".flac"}
 
 
@@ -237,6 +237,7 @@ class VoiceService:
             stt_available.append("faster-whisper")
 
         tts_available: List[str] = []
+        has_edge_tts = importlib.util.find_spec("edge_tts") is not None
         if has_kokoro:
             tts_available.append("kokoro-onnx")
         if has_piper:
@@ -245,6 +246,8 @@ class VoiceService:
             tts_available.append("pywin32-sapi5")
         if has_pyttsx3:
             tts_available.append("pyttsx3-sapi5")
+        if has_edge_tts:
+            tts_available.append("edge-tts")
 
         return {
             "stt": {
@@ -540,12 +543,73 @@ class VoiceService:
             return "kokoro-onnx"
         if pref == "piper" and "piper" in engines:
             return "piper"
+        if pref == "edge_tts" and importlib.util.find_spec("edge_tts") is not None:
+            return "edge-tts"
         if pref == "sapi5":
             if "pywin32-sapi5" in engines:
                 return "pywin32-sapi5"
             if "pyttsx3-sapi5" in engines:
                 return "pyttsx3-sapi5"
         return engines[0]
+
+    def _spawn_edge_tts_playback(self, text: str, rate: int, voice_profile: str) -> Optional[subprocess.Popen]:
+        """Synthesize natural neural speech via optional edge-tts to a short-lived temp MP3 and play silently."""
+        profile = VOICE_PROFILE_CATALOG.get(voice_profile) or {}
+        edge_voice = str(profile.get("edge_voice") or "en-US-AriaNeural")
+        # Map WPM delta (~175 baseline) to edge-tts percentage rate string.
+        pct = max(-40, min(50, int(round((rate - 175) / 2.5))))
+        rate_str = f"{pct:+d}%"
+        tmp_mp3 = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
+        mp3_path = tmp_mp3.name
+        tmp_mp3.close()
+        script = (
+            "import asyncio, edge_tts, sys\n"
+            "async def main():\n"
+            "    comm = edge_tts.Communicate(sys.stdin.read(), sys.argv[1], rate=sys.argv[2])\n"
+            "    await comm.save(sys.argv[3])\n"
+            "asyncio.run(main())\n"
+        )
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
+        try:
+            synth = subprocess.run(
+                [sys.executable, "-c", script, edge_voice, rate_str, mp3_path],
+                input=text.encode("utf-8", errors="replace"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                creationflags=creationflags,
+            )
+            if synth.returncode != 0 or not os.path.exists(mp3_path) or os.path.getsize(mp3_path) == 0:
+                try:
+                    os.remove(mp3_path)
+                except OSError:
+                    pass
+                return None
+            # Play silently via WPF MediaPlayer and remove temp MP3 immediately on exit.
+            escaped = mp3_path.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName PresentationCore;"
+                "$p = New-Object System.Windows.Media.MediaPlayer;"
+                f"$p.Open([Uri]'{escaped}');"
+                "$p.Play();"
+                "Start-Sleep -Milliseconds 250;"
+                "while ($p.NaturalDuration.HasTimeSpan -and $p.Position -lt $p.NaturalDuration.TimeSpan) { Start-Sleep -Milliseconds 120 };"
+                "Start-Sleep -Milliseconds 200;"
+                "$p.Close();"
+                f"Remove-Item -LiteralPath '{escaped}' -Force -ErrorAction SilentlyContinue"
+            )
+            return subprocess.Popen(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        except Exception:
+            try:
+                os.remove(mp3_path)
+            except OSError:
+                pass
+            return None
 
     def stop_speaking(self) -> bool:
         """Immediately cancel any active speech playback (barge-in)."""
@@ -627,7 +691,10 @@ class VoiceService:
         def _worker() -> None:
             proc: Optional[subprocess.Popen] = None
             try:
-                proc = self._spawn_sapi5_tts(cleaned, self.tts_rate, voice_profile=active_profile)
+                if engine_name == "edge-tts":
+                    proc = self._spawn_edge_tts_playback(cleaned, self.tts_rate, voice_profile=active_profile)
+                if proc is None:
+                    proc = self._spawn_sapi5_tts(cleaned, self.tts_rate, voice_profile=active_profile)
                 with self._lock:
                     if gen != self._speak_generation:
                         try:

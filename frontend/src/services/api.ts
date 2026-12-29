@@ -568,6 +568,19 @@ export const api = {
       }
       return data;
     },
+    setProviderMode: async (mode: 'auto' | 'embedded' | 'ollama' | 'mock') => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/ai/mode`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail || `HTTP ${res.status}: Mode switch failed`);
+      }
+      return data;
+    },
     chat: (
       messages: { role: string; content: string }[],
       modelName?: string,
@@ -1126,6 +1139,8 @@ export const api = {
   },
 
   voice: {
+    getProfiles: async (): Promise<{ profiles: Array<{ id: string; label: string }>; cloning_allowed?: boolean }> =>
+      safeFetch(`${API_BASE}/voice/profiles`, undefined, { profiles: [], cloning_allowed: false }),
     status: (): Promise<VoiceStatus> =>
       safeFetch<VoiceStatus>(`${API_BASE}/voice/status`, undefined, {
         mode: 'push_to_talk_only',

@@ -704,6 +704,11 @@ export interface ScreenContextMetadata {
   captured_at?: number;
   normalized_dimensions?: string;
   model?: string;
+  /** Lightweight document attachment metadata only — never raw text or file bytes. */
+  attachment_name?: string;
+  attachment_kind?: string;
+  page_count?: number | null;
+  char_count?: number;
 }
 
 export interface ScreenContextHandoff {
@@ -1159,7 +1164,7 @@ export interface VoiceSettings {
   speak_main_chat: boolean;
   stt_model: 'tiny' | 'base' | 'base.en' | 'small';
   tts_rate: number;
-  preferred_tts: 'auto' | 'kokoro' | 'piper' | 'sapi5';
+  preferred_tts: 'auto' | 'piper' | 'edge_tts' | 'kokoro' | 'sapi5';
   voice_profile: string;
   voice_cloning_enabled: boolean;
 }

@@ -235,10 +235,16 @@ def recommend_vision_model(
     if requested_model and requested_model.strip():
         tag = requested_model.strip()
         entry = catalog_map.get(tag)
-        spec = MODEL_REGISTRY.get(tag) or (
-            build_custom_model_spec(tag, size_gb=entry.get("size_gb"), show_capabilities=entry.get("show_capabilities"))
-            if entry
-            else None
+        entry_family = str((entry or {}).get("family") or "").lower()
+        entry_caps = list((entry or {}).get("show_capabilities") or [])
+        if (entry and entry.get("supports_vision")) or ("vl" in entry_family) or ("vision" in entry_family):
+            if "vision" not in [str(c).lower() for c in entry_caps]:
+                entry_caps.append("vision")
+        spec = MODEL_REGISTRY.get(tag) or build_custom_model_spec(
+            tag,
+            size_gb=(entry or {}).get("size_gb"),
+            show_capabilities=entry_caps,
+            user_verified_vision=bool(entry and entry.get("supports_vision")),
         )
         if not spec or not spec.supports_vision:
             raise ValueError(f"Model '{tag}' does not have verified vision capability.")

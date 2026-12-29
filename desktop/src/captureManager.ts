@@ -68,11 +68,13 @@ export interface DisplayCaptureTarget {
   scaleFactor: number;
   physicalSize: PixelSize;
   primary: boolean;
+  thumbnailDataUrl?: string;
 }
 
 export interface WindowCaptureTarget {
   id: string;
   name: string;
+  thumbnailDataUrl?: string;
 }
 
 export interface CapturePreviewPayload {

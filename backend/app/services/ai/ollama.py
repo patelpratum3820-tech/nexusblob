@@ -17,9 +17,34 @@ import asyncio
 import base64
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Set, Tuple
+
+
+def _downscale_vision_image_in_memory(image_bytes: bytes, max_long_edge: int = 1024) -> bytes:
+    """
+    Downscale oversized capture PNGs strictly in RAM before base64 encoding so
+    CPU-only vision models (e.g. qwen3-vl:2b) don't spend minutes on 2000+ visual tokens.
+    Falls back cleanly to original bytes if Pillow is unavailable or image already fits.
+    """
+    if not image_bytes:
+        return image_bytes
+    try:
+        import io
+        from PIL import Image
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            w, h = img.size
+            if max(w, h) <= max_long_edge:
+                return image_bytes
+            img.thumbnail((max_long_edge, max_long_edge))
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=85, optimize=True)
+            out = buf.getvalue()
+            return out if out and len(out) < len(image_bytes) else image_bytes
+    except Exception:
+        return image_bytes
 
 
 def _managed_model_state_path() -> Path:
@@ -1166,11 +1191,35 @@ class OllamaAIProvider(BaseAIProvider):
             is_explicit_confirmation=is_explicit_confirmation,
             discovered_specs=discovered,
         )
-        if spec.tag not in {m.get("name") for m in installed}:
-            raise FileNotFoundError(f"Vision model '{spec.tag}' is not installed in local Ollama.")
+        def _norm_tag(t: str) -> str:
+            low = (t or "").strip().lower()
+            return low[:-7] if low.endswith(":latest") else low
+
+        installed_names = [m.get("name") for m in installed if isinstance(m, dict) and m.get("name")]
+        wanted_norm = _norm_tag(spec.tag)
+        matched_installed = next(
+            (n for n in installed_names if n.lower() == spec.tag.lower() or _norm_tag(n) == wanted_norm),
+            None,
+        )
+        if not matched_installed:
+            vision_tags = [
+                n for n in installed_names
+                if (n in MODEL_REGISTRY and MODEL_REGISTRY[n].supports_vision)
+                or (n in discovered and discovered[n].supports_vision)
+            ]
+            if vision_tags:
+                raise FileNotFoundError(
+                    f"Vision model '{spec.tag}' is not installed in local Ollama. "
+                    f"Installed vision models: {', '.join(vision_tags)}."
+                )
+            raise FileNotFoundError(
+                f"Vision model '{spec.tag}' is not installed in local Ollama (no vision models found in /api/tags)."
+            )
+        resolved_tag = matched_installed
 
         prepared_messages = inject_vision_system_prompt(messages, spec)
-        b64_img = base64.b64encode(image_bytes).decode("ascii")
+        optimized_bytes = _downscale_vision_image_in_memory(image_bytes, max_long_edge=1024)
+        b64_img = base64.b64encode(optimized_bytes).decode("ascii")
         # Attach screenshot to the FIRST user turn so multi-turn follow-up histories
         # keep `[system, user(turn1 + image), assistant(reply1), user(turn2)]` cleanly.
         for idx in range(len(prepared_messages)):
@@ -1179,13 +1228,15 @@ class OllamaAIProvider(BaseAIProvider):
                 break
 
         payload = {
-            "model": spec.tag,
+            "model": resolved_tag,
             "messages": prepared_messages,
             "stream": stream,
+            "think": False,
+            "keep_alive": "5m",
             "options": {
                 "temperature": temperature,
-                "num_predict": max_tokens,
-                "num_ctx": int(spec.runtime_num_ctx or 4096),
+                "num_predict": max(int(max_tokens or 512), 2048),
+                "num_ctx": max(int(spec.runtime_num_ctx or 4096), 4096),
                 # Leave ~40% CPU headroom so Windows, Chrome, and NexusBlob stay responsive.
                 "num_thread": max(1, min(6, int((os.cpu_count() or 4) * 0.6))),
             },
@@ -1244,7 +1295,7 @@ class OllamaAIProvider(BaseAIProvider):
 
         return httpx.AsyncClient(
             transport=transport,
-            timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
+            timeout=httpx.Timeout(connect=5.0, read=240.0, write=10.0, pool=5.0),
             trust_env=False,
             headers={"User-Agent": "NEXUS-Core/1.0"},
         )
@@ -1288,6 +1339,7 @@ class OllamaAIProvider(BaseAIProvider):
         - Never exposes tools or shell access; passes bounded `num_ctx`.
         """
         inspector = process_inspector or OllamaProcessInspector()
+        t_start = time.monotonic()
         spec, _prepared_messages, payload = await self._prepare_vision_execution(
             messages,
             image_bytes,
@@ -1309,6 +1361,9 @@ class OllamaAIProvider(BaseAIProvider):
                 required_ram_gb=spec.min_ram_gb,
                 resource_mgr=resource_mgr,
             )
+            t_load_checked = time.monotonic()
+            t_first_token: Optional[float] = None
+            t_http_start = time.monotonic()
 
             if abort_event and abort_event.is_set():
                 raise PreSendCancelledError("Vision request cancelled prior to upstream transmission.")
@@ -1363,8 +1418,14 @@ class OllamaAIProvider(BaseAIProvider):
             if clear_recovery_fn is not None:
                 clear_recovery_fn()
 
-            reply = (data.get("message", {}) or {}).get("content", "")
-            if not isinstance(reply, str) or not reply.strip():
+            msg_obj = data.get("message", {}) or {}
+            raw_content = msg_obj.get("content", "")
+            raw_thinking = msg_obj.get("thinking", "")
+            reply = raw_content if isinstance(raw_content, str) else ""
+            reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip()
+            if not reply and isinstance(raw_thinking, str) and raw_thinking.strip():
+                reply = re.sub(r"</?think>", "", raw_thinking).strip()
+            if not reply:
                 raise EmptyVisionReplyError(
                     "The local vision model returned an empty response. Try rephrasing your question or retrying."
                 )
@@ -1414,6 +1475,7 @@ class OllamaAIProvider(BaseAIProvider):
         or task is interrupted mid-generation.
         """
         inspector = process_inspector or OllamaProcessInspector()
+        t_start = time.monotonic()
         spec, _prepared_messages, payload = await self._prepare_vision_execution(
             messages,
             image_bytes,
@@ -1435,6 +1497,9 @@ class OllamaAIProvider(BaseAIProvider):
                 required_ram_gb=spec.min_ram_gb,
                 resource_mgr=resource_mgr,
             )
+            t_load_checked = time.monotonic()
+            t_first_token: Optional[float] = None
+            t_http_start = time.monotonic()
 
             if abort_event and abort_event.is_set():
                 raise PreSendCancelledError("Vision stream cancelled prior to upstream transmission.")
@@ -1442,6 +1507,7 @@ class OllamaAIProvider(BaseAIProvider):
             latest_binding: Dict[str, Any] = OllamaProcessInspector._unbound_result("pre_connect")
             start_time = time.time()
             chunks: List[str] = []
+            thinking_chunks: List[str] = []
             final_meta: Dict[str, Any] = {}
 
             async with self._build_vision_http_client(
@@ -1477,6 +1543,9 @@ class OllamaAIProvider(BaseAIProvider):
                             raise RuntimeError(f"Ollama returned HTTP {response.status_code}: {err_body}")
 
                         async for line in response.aiter_lines():
+                            if abort_event and abort_event.is_set():
+                                self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
+                                raise UpstreamCancellationConfirmedError("Vision stream aborted by caller; upstream socket closed.")
                             clean_line = (line or "").strip()
                             if not clean_line:
                                 continue
@@ -1489,8 +1558,20 @@ class OllamaAIProvider(BaseAIProvider):
                                 self._clear_on_clean_error(was_already_managed, target_model, clear_recovery_fn, reset_managed=False)
                                 raise UpstreamCancellationConfirmedError("Upstream returned confirmed cancelled marker.")
 
-                            delta = (chunk.get("message") or {}).get("content", "")
+                            msg_obj = chunk.get("message") or {}
+                            delta = msg_obj.get("content", "")
+                            thinking_delta = msg_obj.get("thinking", "")
+                            if isinstance(thinking_delta, str) and thinking_delta:
+                                thinking_chunks.append(thinking_delta)
                             if isinstance(delta, str) and delta:
+                                if t_first_token is None:
+                                    t_first_token = time.monotonic()
+                                    print(
+                                        f"[vision_timing] first_token model={target_model} "
+                                        f"load_check_ms={int((t_load_checked - t_start) * 1000)} "
+                                        f"ttft_ms={int((t_first_token - t_http_start) * 1000)}",
+                                        flush=True,
+                                    )
                                 chunks.append(delta)
                                 yield {
                                     "event": "token",
@@ -1522,14 +1603,41 @@ class OllamaAIProvider(BaseAIProvider):
             if clear_recovery_fn is not None:
                 clear_recovery_fn()
 
-            full_reply = "".join(chunks)
-            if not full_reply.strip():
+            full_reply = re.sub(r"<think>.*?</think>", "", "".join(chunks), flags=re.DOTALL).strip()
+            if not full_reply and thinking_chunks:
+                full_reply = re.sub(r"</?think>", "", "".join(thinking_chunks)).strip()
+                if full_reply:
+                    yield {
+                        "event": "token",
+                        "token": full_reply,
+                        "done": False,
+                        "provider": self.provider_id,
+                        "model": target_model,
+                        "display_name": spec.display_name,
+                        "role": spec.role,
+                        "request_id": request_id,
+                    }
+            if not full_reply:
                 raise EmptyVisionReplyError(
                     "The local vision model returned an empty response. Try rephrasing your question or retrying."
                 )
 
             eval_count = int(final_meta.get("eval_count", 0) or 0)
             eval_duration = int(final_meta.get("eval_duration", 1) or 1)
+            load_ms = int((final_meta.get("load_duration", 0) or 0) / 1e6)
+            prompt_eval_ms = int((final_meta.get("prompt_eval_duration", 0) or 0) / 1e6)
+            prompt_tokens = int(final_meta.get("prompt_eval_count", 0) or 0)
+            eval_ms = int(eval_duration / 1e6)
+            total_ms = int((time.monotonic() - t_start) * 1000)
+            ttft_ms = int((t_first_token - t_http_start) * 1000) if t_first_token is not None else -1
+            print(
+                f"[vision_timing] done model={target_model} "
+                f"img_kb={round(len(image_bytes) / 1024, 1)} "
+                f"load_check_ms={int((t_load_checked - t_start) * 1000)} "
+                f"load_ms={load_ms} prompt_eval_ms={prompt_eval_ms} prompt_tokens={prompt_tokens} "
+                f"ttft_ms={ttft_ms} eval_ms={eval_ms} eval_tokens={eval_count} total_ms={total_ms}",
+                flush=True,
+            )
             tps = round(eval_count / (eval_duration / 1e9), 1) if eval_duration > 0 else 0.0
 
             yield {

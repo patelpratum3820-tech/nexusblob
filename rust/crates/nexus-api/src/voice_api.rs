@@ -212,16 +212,22 @@ impl ActiveSpeechTracker {
             std::fs::write(&script_path, script)
                 .map_err(|e| format!("Failed to stage TTS script: {e}"))?;
 
-            let child = std::process::Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    &script_path.to_string_lossy(),
-                    "-TextFile",
-                    &text_path.to_string_lossy(),
-                ])
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script_path.to_string_lossy(),
+                "-TextFile",
+                &text_path.to_string_lossy(),
+            ]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            let child = cmd
                 .spawn()
                 .map_err(|e| format!("Failed to start Windows SAPI TTS: {e}"))?;
 

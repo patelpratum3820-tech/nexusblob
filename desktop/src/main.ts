@@ -282,7 +282,7 @@ async function listUserSelectableCaptureSources(): Promise<{
   const primaryId = screen.getPrimaryDisplay().id;
   const rawSources = await desktopCapturer.getSources({
     types: ['screen', 'window'],
-    thumbnailSize: { width: 1, height: 1 },
+    thumbnailSize: { width: 320, height: 180 },
     fetchWindowIcons: false,
   });
 
@@ -292,6 +292,9 @@ async function listUserSelectableCaptureSources(): Promise<{
     const matched =
       screenSources.find((s) => String(s.display_id || '') === String(d.id)) ||
       (allDisplays.length === 1 ? screenSources[0] : screenSources[idx]);
+    const thumb = matched?.thumbnail && !matched.thumbnail.isEmpty()
+      ? matched.thumbnail.toDataURL()
+      : undefined;
     return {
       id: String(d.id),
       sourceId: matched ? matched.id : `screen:${d.id}:0`,
@@ -303,6 +306,7 @@ async function listUserSelectableCaptureSources(): Promise<{
         height: Math.round(d.size.height * sf),
       },
       primary: d.id === primaryId,
+      thumbnailDataUrl: thumb,
     };
   });
 
@@ -318,6 +322,7 @@ async function listUserSelectableCaptureSources(): Promise<{
     .map((s) => ({
       id: s.id,
       name: s.name.slice(0, 100),
+      thumbnailDataUrl: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : undefined,
     }));
 
   return { displays, windows };
@@ -2054,6 +2059,18 @@ ipcMain.handle('companion:vision-stream', async (event, rawReq: unknown) => {
     }
   };
 
+  const abortCtrl = new AbortController();
+  let streamTimer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  let sawFirstToken = false;
+  const resetStreamTimer = (ms: number): void => {
+    if (streamTimer) clearTimeout(streamTimer);
+    streamTimer = setTimeout(() => {
+      timedOut = true;
+      abortCtrl.abort(new Error('Vision stream timeout'));
+    }, ms);
+  };
+
   try {
     await processMgr.ensureLocalOllamaRunning(ROOT_DIR);
     const form = buildVisionMultipartForm(staged, {
@@ -2064,11 +2081,13 @@ ipcMain.handle('companion:vision-stream', async (event, rawReq: unknown) => {
       history: req.history,
     });
 
+    // Initial cold-load/eval timeout (180s for CPU model load + image prefill).
+    resetStreamTimer(180_000);
     const res = await fetch(`${processMgr.getBackendBaseUrl()}/api/ai/vision/stream`, {
       method: 'POST',
       headers: { 'X-NEXUS-Token': SESSION_TOKEN },
       body: form,
-      signal: AbortSignal.timeout(135_000),
+      signal: abortCtrl.signal,
     });
 
     if (!res.ok || !res.body) {
@@ -2110,6 +2129,11 @@ ipcMain.handle('companion:vision-stream', async (event, rawReq: unknown) => {
           continue;
         }
         if (evt?.event === 'start' || evt?.event === 'token') {
+          if (evt?.event === 'token') {
+            sawFirstToken = true;
+          }
+          // Shorter per-chunk idle timeout (45s) once tokens start flowing.
+          resetStreamTimer(sawFirstToken ? 45_000 : 180_000);
           emitToSender({
             requestId,
             captureId,
@@ -2179,20 +2203,30 @@ ipcMain.handle('companion:vision-stream', async (event, rawReq: unknown) => {
     };
   } catch (err: any) {
     const msg = String(err?.message || 'Vision stream failed.');
-    const timedOut =
+    const isTimeoutErr =
+      timedOut ||
       err?.name === 'TimeoutError' ||
       err?.name === 'AbortError' ||
       msg.toLowerCase().includes('timeout');
+    if (isTimeoutErr) {
+      // Best-effort upstream cancel so Ollama stops generating and doesn't block the next retry.
+      void fetch(`${processMgr.getBackendBaseUrl()}/api/ai/vision/cancel/${encodeURIComponent(requestId)}`, {
+        method: 'POST',
+        headers: { 'X-NEXUS-Token': SESSION_TOKEN },
+        signal: AbortSignal.timeout(3_000),
+      }).catch(() => {});
+    }
     return {
       ok: false,
-      status: timedOut ? 504 : 503,
-      uncertain: timedOut,
-      retryable: !timedOut,
-      error: timedOut
-        ? 'Vision stream timed out; upstream may still be generating. Check status before retrying.'
+      status: isTimeoutErr ? 504 : 503,
+      uncertain: isTimeoutErr,
+      retryable: !isTimeoutErr,
+      error: isTimeoutErr
+        ? 'Vision stream timed out; upstream cancel requested. You can retry shortly.'
         : msg,
     };
   } finally {
+    if (streamTimer) clearTimeout(streamTimer);
     staged.buffer.fill(0);
   }
 });

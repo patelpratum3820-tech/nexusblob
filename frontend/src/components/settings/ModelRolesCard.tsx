@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Sparkles, Unlock } from 'lucide-react';
+import { Lock, RefreshCw, Sparkles, Unlock } from 'lucide-react';
 import { api } from '../../services/api';
 import {
   DEFAULT_KEEP_ALIVE,
@@ -10,23 +10,63 @@ import {
   saveModelSlots,
 } from '../../utils/modelRoles';
 
-const FALLBACK_MODELS = [
-  'gemma3:1b',
-  'qwen2.5:0.5b',
-  'qwen2.5:3b',
-  'qwen2.5-coder:1.5b',
-  'qwen2.5-coder:7b',
-  'qwen3:1.7b',
-  'qwen3:4b',
-  'qwen3-vl:2b',
-  'phi4-mini:latest',
-];
+interface InstalledModelOption {
+  name: string;
+  supportsVision: boolean;
+  isEmbed: boolean;
+  isChatAllowed: boolean;
+}
+
+const isVisionName = (name: string): boolean => {
+  const low = name.toLowerCase();
+  return (
+    low.includes('-vl') ||
+    low.includes('vl:') ||
+    low.includes('vision') ||
+    low.includes('llava') ||
+    low.includes('moondream') ||
+    low.includes('minicpm-v') ||
+    low.includes('pixtral') ||
+    low.includes('bakllava')
+  );
+};
+
+const isEmbedName = (name: string): boolean => {
+  const low = name.toLowerCase();
+  return low.includes('embed') || low.includes('bge-') || low.includes('mxbai');
+};
 
 export const ModelRolesCard: React.FC = () => {
   const [slots, setSlots] = useState<ModelSlotsConfig>(() => readModelSlots());
-  const [models, setModels] = useState<string[]>(FALLBACK_MODELS);
+  const [installedModels, setInstalledModels] = useState<InstalledModelOption[]>([]);
+  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(true);
   const [savedNote, setSavedNote] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  const loadCatalog = React.useCallback(async () => {
+    setLoadingCatalog(true);
+    try {
+      const cat: any = await api.ai.getCatalog();
+      const items = Array.isArray(cat?.models) ? cat.models : [];
+      const list: InstalledModelOption[] = [];
+      const seen = new Set<string>();
+      for (const m of items) {
+        const isInst = Boolean(m?.is_installed ?? m?.installed);
+        const name = typeof m?.name === 'string' ? m.name.trim() : '';
+        if (!isInst || !name || seen.has(name)) continue;
+        seen.add(name);
+        const embed = isEmbedName(name) || m?.role === 'memory_embeddings';
+        const vision = !embed && (Boolean(m?.supports_vision) || isVisionName(name));
+        const chatAllowed = !embed && m?.is_chat_allowed !== false;
+        list.push({ name, supportsVision: vision, isEmbed: embed, isChatAllowed: chatAllowed });
+      }
+      setInstalledModels(list);
+    } catch {
+      // Keep prior list on transient error.
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -39,26 +79,22 @@ export const ModelRolesCard: React.FC = () => {
       })
       .catch(() => {});
 
-    api.ai
-      .getCatalog()
-      .then((cat: any) => {
-        if (!mounted) return;
-        const list: string[] = [];
-        const items = Array.isArray(cat?.models) ? cat.models : [];
-        for (const m of items) {
-          if (m?.installed && typeof m?.name === 'string') {
-            list.push(m.name);
-          }
-        }
-        if (list.length > 0) {
-          setModels(Array.from(new Set([...list, ...FALLBACK_MODELS])));
-        }
-      })
-      .catch(() => {});
+    void loadCatalog();
+
+    const onSlotsChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail && typeof detail === 'object') {
+        setSlots(detail as ModelSlotsConfig);
+      } else {
+        setSlots(readModelSlots());
+      }
+    };
+    window.addEventListener('nexus-model-slots-changed', onSlotsChanged);
     return () => {
       mounted = false;
+      window.removeEventListener('nexus-model-slots-changed', onSlotsChanged);
     };
-  }, []);
+  }, [loadCatalog]);
 
   const persist = async (next: ModelSlotsConfig, label: string) => {
     setSaveError(null);
@@ -92,6 +128,13 @@ export const ModelRolesCard: React.FC = () => {
     void persist(next, label);
   };
 
+  const getOptionsForSlot = (slot: ModelSlotName): InstalledModelOption[] => {
+    if (slot === 'vision') {
+      return installedModels.filter((m) => m.supportsVision);
+    }
+    return installedModels.filter((m) => m.isChatAllowed);
+  };
+
   return (
     <div className="vision-pill rounded-3xl p-5 space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -101,14 +144,26 @@ export const ModelRolesCard: React.FC = () => {
             <span>Explicit Model Slots</span>
           </h2>
           <p className="text-xs text-spatial-muted mt-0.5">
-            No silent Auto switching. Configure exact local models, keep_alive, and locks per slot.
+            Live installed local models only. No silent Auto switching.
           </p>
         </div>
-        {savedNote && (
-          <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-spatial-green">
-            {savedNote}
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {savedNote && (
+            <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-spatial-green">
+              {savedNote}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadCatalog()}
+            disabled={loadingCatalog}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full vision-field text-[11px] text-spatial-ink hover:opacity-85 disabled:opacity-50"
+            title="Refresh installed models from local Ollama /api/tags"
+          >
+            <RefreshCw className={`w-3 h-3 ${loadingCatalog ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {saveError && (
@@ -120,6 +175,8 @@ export const ModelRolesCard: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {MODEL_SLOT_META.map((item) => {
           const cfg = slots[item.slot];
+          const options = getOptionsForSlot(item.slot);
+          const currentInstalled = options.some((o) => o.name === cfg.model);
           return (
             <div key={item.slot} className="vision-field rounded-2xl p-3 flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
@@ -143,15 +200,38 @@ export const ModelRolesCard: React.FC = () => {
               <span className="text-[11px] text-spatial-muted">{item.description}</span>
               <div className="flex items-center gap-2 mt-0.5">
                 <select
-                  value={cfg.model}
-                  onChange={(e) => updateSlot(item.slot, { model: e.target.value }, `${item.slot} → ${e.target.value}`)}
-                  className="flex-1 min-w-0 rounded-xl vision-pill px-2.5 py-1.5 text-xs font-mono text-spatial-ink focus:outline-none bg-transparent"
+                  value={currentInstalled ? cfg.model : ''}
+                  disabled={options.length === 0}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    updateSlot(item.slot, { model: e.target.value }, `${item.slot} → ${e.target.value}`);
+                  }}
+                  className="flex-1 min-w-0 rounded-xl vision-pill px-2.5 py-1.5 text-xs font-mono text-spatial-ink focus:outline-none bg-transparent disabled:opacity-60"
                 >
-                  {models.map((m) => (
-                    <option key={m} value={m} className="bg-slate-900 text-white">
-                      {m}
+                  {loadingCatalog && options.length === 0 ? (
+                    <option value="" className="bg-slate-900 text-white">
+                      Loading installed models...
                     </option>
-                  ))}
+                  ) : options.length === 0 ? (
+                    <option value="" className="bg-slate-900 text-white">
+                      {item.slot === 'vision'
+                        ? 'No installed vision models found'
+                        : 'No installed models found'}
+                    </option>
+                  ) : (
+                    <>
+                      {!currentInstalled && (
+                        <option value="" className="bg-slate-900 text-amber-300">
+                          {cfg.model} (not installed) — pick one
+                        </option>
+                      )}
+                      {options.map((m) => (
+                        <option key={m.name} value={m.name} className="bg-slate-900 text-white">
+                          {m.name}
+                        </option>
+                      ))}
+                    </>
+                  )}
                 </select>
                 <input
                   type="text"

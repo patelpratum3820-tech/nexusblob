@@ -23,7 +23,7 @@ import {
   ScreenContextHandoff,
 } from './types';
 import { api } from './services/api';
-import { readModelSlots } from './utils/modelRoles';
+import { readModelSlots, saveModelSlots } from './utils/modelRoles';
 import { useThemeMode } from './hooks/useThemeMode';
 import { useWindowActive } from './hooks/useWindowActive';
 import { ToastStack, emitNexusToast } from './components/common/ToastStack';
@@ -251,6 +251,16 @@ export const App: React.FC = () => {
     try {
       await api.ai.switchModel(model.name, explicitConfirm);
       setSelectedModel(model.name);
+      // Keep the Normal Slot and /api/models/slots in sync with the top header selector.
+      const currentSlots = readModelSlots();
+      const nextSlots = saveModelSlots({
+        ...currentSlots,
+        normal: { ...currentSlots.normal, model: model.name },
+      });
+      try {
+        window.dispatchEvent(new CustomEvent('nexus-model-slots-changed', { detail: nextSlots }));
+      } catch {}
+      void api.models.saveSlots(nextSlots).catch(() => {});
       if (explicitConfirm) {
         setConfirmedRestrictedModels((prev) => ({ ...prev, [model.name]: true }));
       }

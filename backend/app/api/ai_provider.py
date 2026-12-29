@@ -1241,12 +1241,42 @@ class VisionTaskManager:
 
         target_prov = await provider._resolve_provider_for_model(target_model)
         if not (hasattr(target_prov, "stream_vision_response") or hasattr(target_prov, "generate_vision_response")):
-            if (
-                factory.mode in ("auto", "embedded")
-                and not factory.coordinator.is_locked
-                and await factory.ollama_provider.is_available()
-            ):
-                target_prov = factory.ollama_provider
+            if factory.mode in ("auto", "embedded") and not factory.coordinator.is_locked:
+                if not await factory.ollama_provider.is_available():
+                    # Best-effort single local Ollama auto-start with hidden window (never combines
+                    # CREATE_NO_WINDOW with DETACHED_PROCESS, and always inherits OLLAMA_MODELS).
+                    import os
+                    import shutil
+                    import subprocess
+                    import sys
+                    now_ts = time.monotonic()
+                    last_ts = getattr(factory, "_last_ollama_autostart_ts", 0.0)
+                    if (now_ts - last_ts) >= 30.0:
+                        setattr(factory, "_last_ollama_autostart_ts", now_ts)
+                        ollama_bin = shutil.which("ollama")
+                        if ollama_bin:
+                            try:
+                                popen_kwargs: Dict[str, Any] = {
+                                    "stdout": subprocess.DEVNULL,
+                                    "stderr": subprocess.DEVNULL,
+                                    "stdin": subprocess.DEVNULL,
+                                    "env": os.environ.copy(),
+                                }
+                                if sys.platform == "win32":
+                                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                                    si = subprocess.STARTUPINFO()
+                                    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                                    si.wShowWindow = 0
+                                    popen_kwargs["startupinfo"] = si
+                                subprocess.Popen([ollama_bin, "serve"], **popen_kwargs)
+                                for _ in range(7):
+                                    await asyncio.sleep(0.5)
+                                    if await factory.ollama_provider.is_available():
+                                        break
+                            except Exception:
+                                pass
+                if await factory.ollama_provider.is_available():
+                    target_prov = factory.ollama_provider
         if not (hasattr(target_prov, "stream_vision_response") or hasattr(target_prov, "generate_vision_response")):
             raise HTTPException(
                 status_code=400,
