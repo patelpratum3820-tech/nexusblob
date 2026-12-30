@@ -38,9 +38,18 @@ export const VoiceSettingsCard: React.FC = () => {
   const [benchmarking, setBenchmarking] = useState(false);
   const [benchResult, setBenchResult] = useState<any | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [liveProfiles, setLiveProfiles] = useState<Array<{ id: string; label: string; license?: string }>>([]);
 
   useEffect(() => {
     void api.voice.status().then(setVoice);
+    void api.voice
+      .getProfiles()
+      .then((res: any) => {
+        if (Array.isArray(res?.profiles) && res.profiles.length > 0) {
+          setLiveProfiles(res.profiles);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const updateSetting = async (patch: Partial<VoiceStatus['settings']>) => {
@@ -104,6 +113,16 @@ export const VoiceSettingsCard: React.FC = () => {
 
   const sttReady = voice?.engines?.stt?.ready ?? false;
   const ttsReady = voice?.engines?.tts?.ready ?? false;
+  const installedTts = voice?.engines?.tts?.installed_engines ?? [];
+  const ttsBadgeText = !ttsReady
+    ? 'Unavailable'
+    : voice?.settings?.preferred_tts === 'edge_tts' && installedTts.includes('edge-tts')
+    ? 'edge-tts (online neural)'
+    : installedTts.length > 0
+    ? installedTts
+        .map((e) => (e === 'edge-tts' ? 'edge-tts (online)' : e.includes('sapi5') ? 'sapi5 (offline)' : e))
+        .join(' · ')
+    : voice?.engines?.tts?.active_engine || 'Ready';
 
   return (
     <div className="vision-pill rounded-3xl p-5 space-y-4">
@@ -126,27 +145,31 @@ export const VoiceSettingsCard: React.FC = () => {
       {/* Engine Status Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
         <div className="vision-field rounded-2xl p-3 space-y-1">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-spatial-muted">Speech-to-Text (STT)</span>
             <span className={sttReady ? 'text-spatial-green font-semibold' : 'text-spatial-amber font-semibold'}>
               {sttReady ? voice?.engines.stt.active_engine : 'Not installed'}
             </span>
           </div>
-          {voice?.engines?.stt?.install_hint && (
-            <p className="text-[11px] text-spatial-muted">{voice.engines.stt.install_hint}</p>
-          )}
+          <p className="text-[11px] text-spatial-muted">
+            {sttReady
+              ? `Ready (${voice?.settings.stt_model || 'base'} tier).`
+              : voice?.engines?.stt?.install_hint ||
+                'Run "pip install faster-whisper" for offline Whisper STT (browser Push-to-Talk works meanwhile).'}
+          </p>
         </div>
 
         <div className="vision-field rounded-2xl p-3 space-y-1">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-spatial-muted">Text-to-Speech (TTS)</span>
-            <span className={ttsReady ? 'text-spatial-green font-semibold' : 'text-spatial-amber font-semibold'}>
-              {ttsReady ? voice?.engines.tts.active_engine : 'Unavailable'}
+            <span className={`${ttsReady ? 'text-spatial-green' : 'text-spatial-amber'} font-semibold text-right truncate`}>
+              {ttsBadgeText}
             </span>
           </div>
-          {voice?.engines?.tts?.install_hint && (
-            <p className="text-[11px] text-spatial-muted">{voice.engines.tts.install_hint}</p>
-          )}
+          <p className="text-[11px] text-spatial-muted">
+            {voice?.engines?.tts?.install_hint ||
+              'Select edge-tts (natural neural) or sapi5 (Windows offline) below.'}
+          </p>
         </div>
       </div>
 
@@ -225,17 +248,43 @@ export const VoiceSettingsCard: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
             <div>
               <label className="text-xs text-spatial-muted block mb-1">
+                TTS Engine
+              </label>
+              <select
+                value={voice.settings.preferred_tts || 'auto'}
+                disabled={saving}
+                onChange={(e) =>
+                  void updateSetting({
+                    preferred_tts: e.target.value as VoiceStatus['settings']['preferred_tts'],
+                  })
+                }
+                className="w-full px-3.5 py-2 rounded-2xl vision-field text-xs text-spatial-ink focus:outline-none"
+              >
+                <option value="auto">auto (offline first)</option>
+                <option value="edge_tts">edge-tts (natural neural · online)</option>
+                <option value="piper">piper (offline neural · optional)</option>
+                <option value="sapi5">sapi5 (Windows built-in offline)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs text-spatial-muted block mb-1">
                 Verified Original Voice Profile (No Cloning)
               </label>
               <select
-                value={voice.settings.voice_profile || 'female_nova'}
+                value={voice.settings.voice_profile || 'aria_natural'}
                 disabled={saving}
                 onChange={(e) => void updateSetting({ voice_profile: e.target.value })}
                 className="w-full px-3.5 py-2 rounded-2xl vision-field text-xs text-spatial-ink focus:outline-none"
               >
-                {(voice.profiles && voice.profiles.length > 0
+                {(liveProfiles.length > 0
+                  ? liveProfiles
+                  : voice.profiles && voice.profiles.length > 0
                   ? voice.profiles
                   : [
+                      { id: 'aria_natural', label: 'Aria (Natural Neural · Edge TTS)', license: 'en-US-AriaNeural / SAPI5' },
+                      { id: 'neerja_natural', label: 'Neerja (Indian English Neural · Edge TTS)', license: 'en-IN-NeerjaNeural / SAPI5' },
+                      { id: 'guy_natural', label: 'Guy (Natural Male · Edge TTS)', license: 'en-US-GuyNeural / SAPI5' },
                       { id: 'female_nova', label: 'Female (Original)', license: 'Apache-2.0 / SAPI5' },
                       { id: 'male_atlas', label: 'Male (Original)', license: 'Apache-2.0 / SAPI5' },
                       { id: 'child_pip', label: 'Child-Style (Synthetic Original)', license: 'Apache-2.0 / SAPI5' },
@@ -243,7 +292,7 @@ export const VoiceSettingsCard: React.FC = () => {
                     ]
                 ).map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.label} — {p.license}
+                    {p.label}{p.license ? ` — ${p.license}` : ''}
                   </option>
                 ))}
               </select>

@@ -8,6 +8,7 @@
 //! - `GET /api/system/health`
 //! - `POST /api/system/shutdown` (requires `X-NEXUS-Token` + `X-NEXUS-Confirm: shutdown`)
 
+pub mod action_session;
 pub mod action_state;
 pub mod adaptive_planner;
 pub mod ai_core;
@@ -16,8 +17,10 @@ pub mod app_maps;
 pub mod app_profiles;
 pub mod cdp_client;
 pub mod conversations;
+pub mod element_snapshot;
 pub mod eval_benchmark;
 pub mod experience_store;
+pub mod fast_actions;
 pub mod generalization_benchmark;
 pub mod inference_runtime;
 pub mod learning_lab;
@@ -134,6 +137,8 @@ pub struct AppState {
     pub offline_llm: llama_client::OfflineLlamaManager,
     /// Unified primary (Ollama) / fallback (llama.cpp) ModelManager.
     pub model_manager: inference_runtime::ModelManager,
+    /// Shared in-memory session & action bus across Chat, Voice Studio, and Mini Blob.
+    pub session_bus: action_session::SharedSessionBusArc,
     /// Persistent experience-based learning, mistakes, feedback & task timelines.
     pub experiences: experience_store::SharedExperienceStore,
     /// Explicit role-based model slots (`router`, `miniblob`, `normal`, `vision`) + non-private telemetry.
@@ -194,6 +199,7 @@ impl AppState {
             speech: Arc::new(voice_api::ActiveSpeechTracker::default()),
             pending_save: Arc::new(std::sync::Mutex::new(None)),
             last_action: Arc::new(std::sync::Mutex::new(None)),
+            session_bus: Arc::new(action_session::SharedSessionBus::new()),
             offline_llm,
             model_manager,
             experiences: Arc::new(
@@ -1016,11 +1022,92 @@ fn inspect_screen_on_failure(expected_target: &str) -> String {
     }
 }
 
+async fn session_state_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.session_bus.snapshot())
+}
+
+async fn session_update_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<action_session::SessionUpdateInput>,
+) -> impl IntoResponse {
+    let snap = state.session_bus.apply_update("update", payload);
+    Json(serde_json::json!({ "ok": true, "session": snap }))
+}
+
+#[derive(Deserialize)]
+struct SessionGroundingPayload {
+    #[serde(default)]
+    active_app: Option<String>,
+    #[serde(default)]
+    window_title: Option<String>,
+    ui_summary: String,
+    #[serde(default)]
+    has_ephemeral_capture: bool,
+}
+
+async fn session_grounding_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<SessionGroundingPayload>,
+) -> impl IntoResponse {
+    let grounding = state.session_bus.set_ephemeral_ui_context(
+        payload.active_app,
+        payload.window_title,
+        &payload.ui_summary,
+        payload.has_ephemeral_capture,
+    );
+    Json(serde_json::json!({
+        "ok": true,
+        "grounding": grounding,
+        "persisted": false
+    }))
+}
+
+async fn session_events_handler(State(state): State<AppState>) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::convert::Infallible>>(32);
+    let mut sub = state.session_bus.subscribe();
+    let initial = state.session_bus.snapshot();
+    tokio::spawn(async move {
+        if let Ok(json) = serde_json::to_string(&action_session::SessionEvent {
+            seq: initial.seq,
+            event_type: "snapshot".into(),
+            snapshot: initial,
+        }) {
+            let chunk = format!("event: session\ndata: {json}\n\n");
+            if tx.send(Ok(axum::body::Bytes::from(chunk))).await.is_err() {
+                return;
+            }
+        }
+        while let Ok(ev) = sub.recv().await {
+            if let Ok(json) = serde_json::to_string(&ev) {
+                let chunk = format!("event: session\ndata: {json}\n\n");
+                if tx.send(Ok(axum::body::Bytes::from(chunk))).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::new(MpscSseBody(rx)))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn ui_snapshot_handler() -> impl IntoResponse {
+    let snap = element_snapshot::ElementSnapshot::capture_live_foreground();
+    Json(snap)
+}
+
 async fn orchestrator_run(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Json(mut req): Json<orchestrator::OrchestratorRequest>,
 ) -> Response {
+    if let Some(resp) = fast_actions::check_close_app_denylist(&state, &req.message) {
+        return resp;
+    }
+
     let req_idempotency_key = headers
         .get("x-nexus-idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -1458,11 +1545,26 @@ async fn orchestrator_run(
         && state.computer.enabled.load(Ordering::SeqCst)
         && !state.computer.emergency_stop.is_stopped()
     {
+        if let Some(resp) = fast_actions::try_handle_media_key(&state, &req.message) {
+            return resp;
+        }
+
+        let open_windows_snapshot = nexus_computer::list_open_windows();
+        let inferred_open_service: Option<String> = open_windows_snapshot
+            .iter()
+            .find(|w| {
+                !w.is_blocked
+                    && (w.exe_name.to_ascii_lowercase().contains("spotify")
+                        || w.title.to_ascii_lowercase().contains("spotify"))
+            })
+            .map(|_| "spotify".to_string());
+
         let prev_service = state
             .last_action
             .lock()
             .ok()
-            .and_then(|g| g.clone().map(|(s, _)| s));
+            .and_then(|g| g.clone().map(|(s, _)| s))
+            .or(inferred_open_service);
         let explicit_new_page = orchestrator::wants_new_page(&req.message);
         let planned = orchestrator::plan_visual_web_task(&req.message).or_else(|| {
             prev_service
@@ -1483,6 +1585,20 @@ async fn orchestrator_run(
             if let Ok(mut guard) = state.last_action.lock() {
                 *guard = Some((task.service.to_string(), task.query.clone()));
             }
+            // If Spotify is already open (standalone Desktop app OR an open browser tab
+            // showing Spotify), search directly inside Spotify's built-in search bar using
+            // Ctrl+K -> Ctrl+A -> type exact query -> Enter (never hijack via /search/ URL).
+            if task.service == "spotify" {
+                if let Some(resp) = fast_actions::try_dispatch_spotify_in_app_search(
+                    &state,
+                    &open_windows_snapshot,
+                    &req.message,
+                    &task.query,
+                ) {
+                    return resp;
+                }
+            }
+
             // Build the target search URL.
             let encoded = orchestrator::percent_encode_query(&task.query);
             let launch_url = match task.service {
@@ -1574,10 +1690,7 @@ async fn orchestrator_run(
                                 .iter()
                                 .any(|b| win.exe_name.eq_ignore_ascii_case(b))
                     }) {
-                        let _ = nexus_computer::perform_window_action(
-                            w.hwnd,
-                            &nexus_computer::WindowAction::Activate,
-                        );
+                        let _ = action_session::ensure_full_window(w.hwnd, sw);
                     }
                 };
 
@@ -1600,42 +1713,10 @@ async fn orchestrator_run(
                 }
 
                 if service == "spotify" {
-                    // Wait for Spotify search results to render, ensure browser is focused,
-                    // then double-click the first song row in Songs list.
-                    tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+                    // Leave Spotify search results open — never blind-click coordinates
+                    // that might auto-play the wrong track.
+                    let _ = auto_click;
                     focus_browser();
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    if auto_click {
-                        let rx = (sw as f32 * 0.56) as i32;
-                        let ry = (sh as f32 * 0.34) as i32;
-                        if run_step(InputCommand::MouseMove { x: rx, y: ry }) {
-                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                            let _ = run_step(InputCommand::MouseClick {
-                                x: rx,
-                                y: ry,
-                                button: nexus_computer::MouseButton::Left,
-                            });
-                            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                            let _ = run_step(InputCommand::MouseClick {
-                                x: rx,
-                                y: ry,
-                                button: nexus_computer::MouseButton::Left,
-                            });
-                        }
-                        // If the click opened a Playlist/Album page (like "Top Trending Songs"),
-                        // click the big green Play button under the cover art.
-                        tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
-                        let px = (sw as f32 * 0.095) as i32;
-                        let py = (sh as f32 * 0.555) as i32;
-                        if run_step(InputCommand::MouseMove { x: px, y: py }) {
-                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                            let _ = run_step(InputCommand::MouseClick {
-                                x: px,
-                                y: py,
-                                button: nexus_computer::MouseButton::Left,
-                            });
-                        }
-                    }
                     return;
                 }
 
@@ -6502,6 +6583,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/computer/scroll-horizontal", post(computer_scroll_horizontal))
         .route("/api/computer/sequence", post(computer_sequence))
         .route("/api/orchestrator/run", post(orchestrator_run))
+        .route("/api/session/state", get(session_state_handler))
+        .route("/api/session/update", post(session_update_handler))
+        .route("/api/session/events", get(session_events_handler))
+        .route("/api/session/grounding", post(session_grounding_handler))
+        .route("/api/ui/snapshot", get(ui_snapshot_handler))
         .route("/api/registry", get(registry_list).post(registry_upsert))
         .route("/api/registry/{id}", delete(registry_delete))
         .route("/api/workflows", get(workflows_list).post(workflows_save))

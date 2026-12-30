@@ -2051,4 +2051,42 @@ export const api = {
       return data;
     },
   },
+  session: {
+    getState: async () => safeFetch<Record<string, any> | null>(`${API_BASE}/session/state`, undefined, null),
+    update: async (payload: {
+      surface?: 'chat' | 'voice' | 'miniblob' | 'orchestrator';
+      role?: 'user' | 'assistant';
+      text?: string;
+      active_app?: string;
+      window_title?: string;
+      last_search_query?: string;
+      active_chain_id?: string | null;
+      status?: string;
+      status_detail?: string | null;
+    }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/session/update`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+      if (!res || !res.ok) return null;
+      return res.json().catch(() => null);
+    },
+    setGrounding: async (payload: {
+      active_app?: string;
+      window_title?: string;
+      ui_summary: string;
+      has_ephemeral_capture?: boolean;
+    }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/session/grounding`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+      if (!res || !res.ok) return null;
+      return res.json().catch(() => null);
+    },
+  },
 };

@@ -690,12 +690,16 @@ class VoiceService:
 
         def _worker() -> None:
             proc: Optional[subprocess.Popen] = None
+            actual_engine = engine_name
             try:
                 if engine_name == "edge-tts":
                     proc = self._spawn_edge_tts_playback(cleaned, self.tts_rate, voice_profile=active_profile)
+                    if proc is None:
+                        actual_engine = "sapi5-fallback"
                 if proc is None:
                     proc = self._spawn_sapi5_tts(cleaned, self.tts_rate, voice_profile=active_profile)
                 with self._lock:
+                    self._last_tts_engine = actual_engine
                     if gen != self._speak_generation:
                         try:
                             proc.terminate()

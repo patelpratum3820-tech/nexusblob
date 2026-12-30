@@ -1107,6 +1107,7 @@
   const islandStatusText = document.getElementById('islandStatusText');
   const islandPauseBtn = document.getElementById('islandPauseBtn');
   const islandMicBtn = document.getElementById('islandMicBtn');
+  const islandRestoreBtn = document.getElementById('islandRestoreBtn');
   const islandCloseBtn = document.getElementById('islandCloseBtn');
 
   let pttRecording = false;
@@ -1210,12 +1211,21 @@
     if (statusSub && subText !== undefined) statusSub.textContent = subText;
   }
 
-  for (const btn of [islandMicBtn, islandPauseBtn, islandCloseBtn]) {
+  for (const btn of [islandMicBtn, islandPauseBtn, islandRestoreBtn, islandCloseBtn]) {
     if (btn) {
       btn.addEventListener('pointerdown', (e) => e.stopPropagation());
       btn.addEventListener('dblclick', (e) => e.stopPropagation());
     }
   }
+  islandRestoreBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void stopMiniSpeaking();
+    if (api?.system?.enterMainMode) {
+      api.system.enterMainMode();
+    } else if (api?.companion?.openMain) {
+      api.companion.openMain();
+    }
+  });
   islandCloseBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
     void stopMiniSpeaking();
@@ -1361,7 +1371,41 @@
         return;
       }
 
+      // Hard safety denylist on Mini Blob: never close, quit, or kill apps.
+      const lowCmd = transcript.toLowerCase();
+      const isBlockedClose =
+        /\b(close_app|exit_app|kill_process|taskkill|kill process|force kill)\b/i.test(lowCmd) ||
+        (!(/\bclose\b.*\b(tab|teb)\b/i.test(lowCmd)) &&
+          /\b(close|clse|quit|exit|kill|terminate)\b/i.test(lowCmd) &&
+          /\b(chrome|whatsapp|spotify|youtube|gmail|notepad|edge|explorer|vscode|vs code|settings|browser|app|window)\b|\.exe\b/i.test(lowCmd));
+      if (isBlockedClose) {
+        const msg = 'Closing apps is disabled for safety.';
+        void fetch(`${apiRoot}/api/session/update`, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            surface: 'miniblob',
+            role: 'assistant',
+            text: msg,
+            status: 'blocked',
+            status_detail: msg,
+          }),
+        }).catch(() => {});
+        setMiniVoiceVisual('idle', 'Blocked', msg);
+        return;
+      }
+
       setMiniVoiceVisual('thinking', 'Running…', transcript);
+      void fetch(`${apiRoot}/api/session/update`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          surface: 'miniblob',
+          role: 'user',
+          text: transcript,
+          status: 'running',
+        }),
+      }).catch(() => {});
       const orchRes = await fetch(`${apiRoot}/api/orchestrator/run`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },

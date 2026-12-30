@@ -42,6 +42,11 @@ pub fn check_unsupported_or_destructive_goal(goal: &str) -> Option<&'static str>
         return None;
     }
 
+    // 0. Hard-block app closing / process termination for safety (allows browser "close tab").
+    if crate::recipe_router::is_close_app_command(&g) {
+        return Some("close_app_disabled");
+    }
+
     // 1. send_email (explicitly separate from harmless "find invoice emails in gmail")
     let has_send_verb = g.contains("send ")
         || g.contains("send_email")

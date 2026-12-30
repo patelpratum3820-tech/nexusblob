@@ -19,6 +19,7 @@ import { LiquidAcousticRibbon } from './LiquidAcousticRibbon';
 import {
   ChainApprovalCard,
   ChainProposalPayload,
+  isCloseAppCommand,
   looksLikeChainCommand,
   proposeChainRecipeFirst,
 } from '../actions/ChainApprovalCard';
@@ -66,6 +67,8 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   };
   const [aiReply, setAiReply] = useState<{ text: string; model?: string } | null>(null);
   const [voiceTurns, setVoiceTurns] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const [lastActiveApp, setLastActiveApp] = useState<string | null>(null);
+  const [lastUrlOrTarget, setLastUrlOrTarget] = useState<string | null>(null);
   const [appendDictation, setAppendDictation] = useState(false);
   const [ttsEngine, setTtsEngine] = useState<string>('auto');
   const [voiceProfile, setVoiceProfile] = useState<string>('aria_natural');
@@ -131,6 +134,8 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     setTranscript('');
     setChainRes(null);
     setChainExec(null);
+    setLastActiveApp(null);
+    setLastUrlOrTarget(null);
     setStatusError(null);
     setStatusNote('Started a new voice chat session.');
     voiceConvIdRef.current = null;
@@ -230,17 +235,44 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     setChainRes(null);
     setChainExec(null);
     try {
+      // Hard safety policy: never close, quit, or kill apps from voice or chains.
+      if (isCloseAppCommand(question)) {
+        const notice = 'Closing apps is disabled for safety.';
+        setChainRes({
+          ok: true,
+          refused: true,
+          reason_code: 'close_app_disabled',
+          model: 'rust_guard_0ms',
+          chain: { steps: [], display_summary: notice, refused: true, reason_code: 'close_app_disabled' },
+        });
+        setAiReply({ text: notice, model: 'safety_guard_0ms' });
+        setStatusNote(notice);
+        await speakText(notice, false);
+        return;
+      }
+
       // B1 recipe-first chain proposal for app/compound voice commands (matches One-Box).
-      // Never auto-executes; falls back to legacy orchestrator/chat only if no recipe/chain applies.
-      if (looksLikeChainCommand(question)) {
+      // Reuses lastActiveApp session context so follow-up turns never fall back to a plain LLM refusal.
+      const mentionsApp = /\b(gmail|gamin|gamil|gmal|youtube|youtub|spotify|spotfy|notepad|nodepad|calendar|calender|whatsapp|watsapp|settings|vscode|vs code|explorer|chrome|edge)\b/i.test(question);
+      if (looksLikeChainCommand(question, Boolean(lastActiveApp))) {
         try {
+          const contextualGoal =
+            lastActiveApp && !mentionsApp
+              ? `In ${lastActiveApp}: ${question}`
+              : question;
           const miniSlot = getSlotConfig('miniblob');
-          const proposal = await proposeChainRecipeFirst(question, miniSlot.model, 'miniblob');
+          const proposal = await proposeChainRecipeFirst(contextualGoal, miniSlot.model, 'miniblob');
           if (proposal?.refused || (Array.isArray(proposal?.chain?.steps) && proposal.chain!.steps!.length > 0)) {
             setChainRes(proposal);
+            const steps = Array.isArray(proposal?.chain?.steps) ? proposal.chain!.steps! : [];
+            if (!proposal.refused && steps.length > 0) {
+              const lastStep = steps[steps.length - 1];
+              if (lastStep?.app_id) setLastActiveApp(String(lastStep.app_id));
+              if (lastStep?.args?.url) setLastUrlOrTarget(String(lastStep.args.url));
+            }
             const summary = proposal.refused
               ? `Blocked: ${proposal.chain?.display_summary || proposal.reason_code || 'unsafe action'}`
-              : `Proposed ${proposal.chain!.steps!.length}-step chain. Click Approve & Run Chain to execute.`;
+              : `Proposed ${steps.length}-step chain${lastActiveApp ? ` (context: ${lastActiveApp})` : ''}. Review and approve below.`;
             setAiReply({ text: summary, model: proposal.model || 'recipe-router' });
             setStatusNote(proposal.refused ? 'Blocked by 0ms Safety Guard.' : 'Ready — approve chain below.');
             await speakText(summary, false);
@@ -683,13 +715,23 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
             </div>
           )}
 
-          {voiceTurns.length > 0 && (
+          {(voiceTurns.length > 0 || lastActiveApp) && (
             <div className="rounded-2xl vision-field p-3.5 space-y-2 max-h-52 overflow-y-auto">
-              <div className="flex items-center justify-between text-[11px] text-spatial-muted">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-spatial-muted flex-wrap">
                 <span className="font-semibold text-spatial-ink">
                   Voice Session History ({voiceTurns.length} turn{voiceTurns.length === 1 ? '' : 's'})
                 </span>
-                <span>In-memory · follow-ups remember context</span>
+                <div className="flex items-center gap-2">
+                  {lastActiveApp && (
+                    <span
+                      className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-spatial-green font-mono text-[10px]"
+                      title={lastUrlOrTarget || undefined}
+                    >
+                      Active app: {lastActiveApp}
+                    </span>
+                  )}
+                  <span>In-memory · follow-ups keep context</span>
+                </div>
               </div>
               <div className="space-y-1.5">
                 {voiceTurns.slice(-6).map((t, i) => (

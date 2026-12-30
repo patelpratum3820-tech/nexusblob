@@ -40,15 +40,35 @@ export async function proposeChainRecipeFirst(
 }
 
 /**
+ * Hard safety check: block closing/quitting/terminating apps from voice & chains
+ * (distinct from closing a single browser tab).
+ */
+export function isCloseAppCommand(raw: string): boolean {
+  const t = raw.trim().toLowerCase();
+  if (!t) return false;
+  if (/\b(close_app|exit_app|kill_process|taskkill|kill process|force kill)\b/i.test(t)) {
+    return true;
+  }
+  if (/\bclose\b.*\b(tab|teb)\b/i.test(t) && !/\b(kill|taskkill)\b/i.test(t)) return false;
+  const hasCloseVerb = /\b(close|clse|quit|exit|kill|terminate)\b/i.test(t);
+  const hasAppTarget = /\b(chrome|whatsapp|watsapp|whatsap|spotify|youtube|gmail|notepad|edge|explorer|vscode|vs code|settings|browser|app|window)\b|\.exe\b/i.test(t);
+  return hasCloseVerb && hasAppTarget;
+}
+
+/**
  * Lightweight detector for app/voice action prompts that should route through
  * `proposeChainRecipeFirst()` before falling back to legacy single-shot orchestrator/chat.
+ * When `hasActiveAppContext` is true (follow-up turn inside an active Voice session),
+ * bare action verbs like "search for whatsapp" or "search mom and send message hi"
+ * stay routed to the action planner instead of falling through to a plain LLM refusal.
  */
-export function looksLikeChainCommand(raw: string): boolean {
+export function looksLikeChainCommand(raw: string, hasActiveAppContext: boolean = false): boolean {
   const t = raw.trim().toLowerCase();
   if (!t || t.length > 220) return false;
-  const hasAppOrTypo = /\b(gmail|gamin|gamil|gmal|mail|email|youtube|youtub|yotube|spotify|spotfy|spotifi|notepad|nodepad|notpad|calendar|calender|calndr|gcal|whatsapp|watsapp|whatsap|settings|setings|vscode|vs code|explorer|chrome|edge)\b/i.test(t);
-  const hasActionVerb = /\b(open|opan|opn|close|clse|find|search|srch|play|paly|pause|paus|mute|mut|next|nex|skip|skp|previous|prev|type|tipe|write|wrt|explain|expain|summarize|sumarize|check|chekc|delete|delet|send|snd|save)\b/i.test(t);
-  return hasAppOrTypo && hasActionVerb;
+  if (isCloseAppCommand(t)) return true;
+  const hasAppOrTypo = /\b(gmail|gamin|gamil|gmal|mail|email|youtube|youtub|yotube|spotify|spotfy|spotifi|notepad|nodepad|notpad|calendar|calender|calndr|gcal|whatsapp|watsapp|whatsap|settings|setings|vscode|vs code|explorer|chrome|edge|browser)\b/i.test(t);
+  const hasActionVerb = /\b(open|opan|opn|close|clse|find|search|srch|play|paly|pause|paus|mute|mut|next|nex|skip|skp|previous|prev|type|tipe|write|wrt|explain|expain|summarize|sumarize|check|chekc|delete|delet|send|snd|save|go to|navigate|click|scroll|focus|switch)\b/i.test(t);
+  return hasActionVerb && (hasAppOrTypo || hasActiveAppContext);
 }
 
 interface ChainApprovalCardProps {

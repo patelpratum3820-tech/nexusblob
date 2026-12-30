@@ -4961,6 +4961,32 @@ impl AppLifecycleChannel for LiveAppLifecycleChannel {
     }
 
     fn launch_app(&self, profile: &AppProfile) -> Result<(), String> {
+        // Direct executable launch for Chrome (never types into Windows Start/taskbar search).
+        if profile.id.eq_ignore_ascii_case("chrome") {
+            let mut candidates: Vec<std::path::PathBuf> = vec![
+                std::path::PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+                std::path::PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+            ];
+            if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                candidates.push(
+                    std::path::PathBuf::from(local_app_data)
+                        .join(r"Google\Chrome\Application\chrome.exe"),
+                );
+            }
+            for exe in candidates {
+                if exe.is_file() {
+                    let mut cmd = std::process::Command::new(&exe);
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x08000000);
+                    }
+                    if cmd.spawn().is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         let apps = crate::app_discovery::list_cached_apps(false);
         let app = crate::app_discovery::find_matching_app(&profile.id, &apps)
             .or_else(|| crate::app_discovery::find_matching_app(&profile.display_name, &apps))

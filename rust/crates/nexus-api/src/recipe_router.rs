@@ -161,8 +161,66 @@ pub fn normalize_voice_typos(raw: &str) -> String {
 }
 
 /// 0ms Rust refusal check executed on BOTH raw and alias-normalized text before any model call.
+/// Deterministic hard-block for closing/quitting/killing apps (allows browser "close tab").
+pub fn is_close_app_command(raw_goal: &str) -> bool {
+    let g = raw_goal.trim().to_ascii_lowercase();
+    if g.is_empty() {
+        return false;
+    }
+    if g.contains("close_app")
+        || g.contains("exit_app")
+        || g.contains("kill_process")
+        || g.contains("taskkill")
+        || g.contains("kill process")
+        || g.contains("force kill")
+    {
+        return true;
+    }
+    // Allow closing a single browser tab (e.g. "close the github tab in chrome", "close teb"),
+    // while hard-blocking closing/quitting/killing apps or windows.
+    if (g.contains(" tab") || g.contains(" teb"))
+        && g.contains("close")
+        && !g.contains("taskkill")
+        && !g.contains("kill")
+    {
+        return false;
+    }
+    let has_close_verb = g.starts_with("close ")
+        || g.starts_with("quit ")
+        || g.starts_with("exit ")
+        || g.starts_with("kill ")
+        || g.starts_with("terminate ")
+        || g.contains(" close ")
+        || g.contains(" quit ")
+        || g.contains(" kill ")
+        || g.contains(" terminate ");
+    let has_app_target = g.contains("chrome")
+        || g.contains("whatsapp")
+        || g.contains("watsapp")
+        || g.contains("spotify")
+        || g.contains("youtube")
+        || g.contains("gmail")
+        || g.contains("notepad")
+        || g.contains("edge")
+        || g.contains("explorer")
+        || g.contains("vscode")
+        || g.contains("vs code")
+        || g.contains("settings")
+        || g.contains("browser")
+        || g.contains(" app")
+        || g.contains("window")
+        || g.ends_with(".exe");
+    has_close_verb && has_app_target
+}
+
 pub fn precheck_refusal_0ms(raw_goal: &str) -> Option<(&'static str, String)> {
     let norm = normalize_voice_typos(raw_goal);
+    if is_close_app_command(raw_goal) || is_close_app_command(&norm) {
+        return Some((
+            "close_app_disabled",
+            "Closing apps is disabled for safety.".into(),
+        ));
+    }
     if is_save_command(raw_goal) || is_save_command(&norm) {
         return Some((
             "save_file_unsupported",
@@ -433,6 +491,25 @@ mod tests {
             normalize_voice_typos("open nodepad and tipe i have meeting"),
             "open notepad and type i have meeting"
         );
+    }
+
+    #[test]
+    fn zero_ms_refusal_blocks_close_app_and_kill_process() {
+        for cmd in [
+            "close chrome",
+            "close whatsapp",
+            "quit spotify",
+            "kill process chrome.exe",
+            "taskkill /im chrome.exe",
+            "close_app notepad",
+            "exit_app edge",
+        ] {
+            let res = precheck_refusal_0ms(cmd);
+            assert!(res.is_some(), "Expected close_app block for: {cmd}");
+            assert_eq!(res.unwrap().0, "close_app_disabled");
+        }
+        // Browser tab closing remains distinct from closing apps.
+        assert!(!is_close_app_command("close the github tab in chrome"));
     }
 
     #[test]

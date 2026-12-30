@@ -256,6 +256,52 @@ fn open_https_url_windows(url: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
+fn resolve_windows_app_candidates(exe: &str) -> Vec<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    if exe.eq_ignore_ascii_case("chrome.exe") {
+        candidates.push(std::path::PathBuf::from(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ));
+        candidates.push(std::path::PathBuf::from(
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ));
+        if let Some(local) = local_app_data {
+            candidates.push(local.join(r"Google\Chrome\Application\chrome.exe"));
+        }
+    } else if exe.eq_ignore_ascii_case("msedge.exe") {
+        candidates.push(std::path::PathBuf::from(
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        ));
+        candidates.push(std::path::PathBuf::from(
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ));
+        if let Some(local) = local_app_data {
+            candidates.push(local.join(r"Microsoft\Edge\Application\msedge.exe"));
+        }
+    }
+    candidates
+}
+
+#[cfg(windows)]
+fn spawn_allowlisted_app(exe: &str) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    for candidate in resolve_windows_app_candidates(exe) {
+        if candidate.is_file() {
+            return std::process::Command::new(candidate)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+    }
+
+    std::process::Command::new(exe)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+}
+
 fn launch_allowlisted_app(name: &str) -> Option<(&'static str, &'static str)> {
     match name.trim().to_ascii_lowercase().as_str() {
         "notepad" | "notpad" | "nodepad" | "node pad" | "note pad" | "not pad" | "no pad" | "note bad" | "notebook" => {
@@ -264,7 +310,7 @@ fn launch_allowlisted_app(name: &str) -> Option<(&'static str, &'static str)> {
         "calculator" | "calc" => Some(("Calculator", "calc.exe")),
         "explorer" | "file explorer" | "files" => Some(("File Explorer", "explorer.exe")),
         "paint" => Some(("Paint", "mspaint.exe")),
-        "chrome" | "google chrome" => Some(("Chrome", "chrome.exe")),
+        "chrome" | "google chrome" | "chrome browser" => Some(("Chrome", "chrome.exe")),
         "edge" | "microsoft edge" => Some(("Edge", "msedge.exe")),
         "vscode" | "vs code" | "code" => Some(("VS Code", "code.cmd")),
         _ => None,
@@ -1224,44 +1270,11 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
                     _ => None,
                 };
             if let Some((display, exes, title_hints)) = close_spec {
-                if execute_os {
-                    #[cfg(windows)]
-                    {
-                        let mut closed_any = false;
-                        let windows = nexus_computer::list_open_windows();
-                        for w in windows {
-                            if w.is_blocked {
-                                continue;
-                            }
-                            let exe_l = w.exe_name.to_ascii_lowercase();
-                            let title_l = w.title.to_ascii_lowercase();
-                            let exe_match = exes.iter().any(|e| exe_l == *e);
-                            let title_match = title_hints.iter().any(|h| title_l.contains(h));
-                            if exe_match || title_match {
-                                if nexus_computer::perform_window_action(
-                                    w.hwnd,
-                                    &nexus_computer::WindowAction::Close,
-                                )
-                                .is_ok()
-                                {
-                                    closed_any = true;
-                                }
-                            }
-                        }
-                        if !closed_any {
-                            return fast_route_response(
-                                false,
-                                display.to_string(),
-                                format!("I didn't find an open {display} window to close."),
-                                "close_app",
-                            );
-                        }
-                    }
-                }
+                let _ = (execute_os, exes, title_hints);
                 return fast_route_response(
-                    true,
+                    false,
                     display.to_string(),
-                    format!("Closed {display}."),
+                    format!("Closing apps ({display}) is disabled for safety."),
                     "close_app",
                 );
             }
@@ -1316,7 +1329,7 @@ pub fn run_rust_orchestrator(req: &OrchestratorRequest, execute_os: bool) -> Orc
                 if execute_os {
                     #[cfg(windows)]
                     {
-                        if let Err(err) = std::process::Command::new(exe).spawn() {
+                        if let Err(err) = spawn_allowlisted_app(exe) {
                             return fast_route_response(
                                 false,
                                 exe.to_string(),
@@ -1552,8 +1565,8 @@ mod tests {
             },
             false,
         );
-        assert!(ca.handled && ca.ok);
-        assert_eq!(ca.reply, "Closed Notepad.");
+        assert!(ca.handled && !ca.ok);
+        assert!(ca.reply.to_ascii_lowercase().contains("disabled"));
 
         let nt = run_rust_orchestrator(
             &OrchestratorRequest {
